@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets
+.env
+.env.*
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data
+data/
+*.zip
+train_questions.json
+reference_questions.json
+raw_decks.json
+
+# Model weights and checkpoints
+weights/
+checkpoints/
+outputs/
+runs/
+wandb/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.ckpt
+
+# Submissions
+my_submission/
+*_submission/
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
