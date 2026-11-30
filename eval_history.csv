@@ -1,0 +1,3 @@
+date,submission,questions,n,overall,mc,extract,gen,complete,runtime_s,est_500_min,params_m,code,weights,device
+2026-11-29 20:05,submission,reference_questions.json,100,0.5104,0.2,0.52,0.9481,0.3736,6,0.5,124.4,efa8d83a,61c932f3,cpu
+2026-11-29 20:08,my_submission.zip,reference_questions.json,500,0.53,0.224,0.56,0.9361,0.3999,11,0.2,124.4,efa8d83a,61c932f3,cpu

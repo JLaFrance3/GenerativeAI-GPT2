@@ -16,13 +16,7 @@ Based on `final_project_slides.pdf`. Check off tasks as they are done, and put a
 
 ## Team
 
-| Name | GitHub | Main area |
-| --- | --- | --- |
-| Jean | | |
-| Brandon | | |
-| Zak | | |
-| Dan | | |
-| Max | | |
+Jean, Brandon, Zak, Dan, Max
 
 ## How we work
 
@@ -46,8 +40,8 @@ Based on `final_project_slides.pdf`. Check off tasks as they are done, and put a
 ### 1. Get started (this week)
 
 - [ ] Each member downloads the project zip and runs `starter.ipynb` once in Colab
-- [ ] Set up a local environment with Python 3.13 and `requirements.txt` (same versions as the grader)
-- [ ] Run `evaluate.py` on the starter model to get a baseline score
+- [x] Set up a local environment with Python 3.13 and `requirements.txt` (same versions as the grader) (see README)
+- [x] Run `evaluate.py` on the starter model to get a baseline score (see Baseline results below)
 - [ ] Decide which decks to hold out for our own testing (split by deck, not by question)
 
 ### 2. Data preparation (10 pts)
@@ -61,7 +55,7 @@ Based on `final_project_slides.pdf`. Check off tasks as they are done, and put a
 
 ### 3. Fine-tuning (part of 35 pts working system)
 
-- [ ] Instruction fine-tune GPT-2 small in the Alpaca format, with loss on answer tokens only
+- [x] Instruction fine-tune GPT-2 small in the Alpaca format, with loss on answer tokens only (`baseline.ipynb`)
 - [ ] Tune the basics: learning rate, epochs, sequence length, batch size
 - [ ] Keep the model under 150M parameters (output head and decoding may change)
 - [ ] Save checkpoints outside the repo
@@ -83,10 +77,29 @@ Pick a few, test each on held-out decks, and record the result even if it fails.
 
 ### 6. Leaderboard submission (35 pts working system)
 
-- [ ] Write `predict.py` from the template; everything it loads is in `weights/`
-- [ ] Test locally with `python evaluate.py my_submission`: must run on CPU, offline, in under 30 minutes
+- [x] Write `predict.py` from the template; everything it loads is in `weights/` (`submission/predict.py`)
+- [x] Test locally with `python evaluate.py my_submission`: must run on CPU, offline, in under 30 minutes (on Windows: `python tools/run_evaluate.py my_submission.zip`)
 - [ ] Zip `predict.py` and `weights/` and upload (3 uploads per team per day)
 - [ ] Log each submission's score and what changed
+
+### Baseline results
+
+`baseline.ipynb`: full fine-tune of GPT-2 small on all 14,676 training questions, 2 epochs, lr 5e-5, effective batch 8, loss on answer tokens only. Scored with the course `evaluate.py` on its default 500 reference questions (125 per type), CPU, 4 threads.
+
+| Type | Plain GPT-2 | Baseline |
+| --- | --- | --- |
+| Multiple choice | 0.000 | 0.224 |
+| Read value | 0.000 | 0.560 |
+| Write line | 0.000 | 0.936 |
+| Completion | 0.099 | 0.400 |
+| **Overall** | **0.025** | **0.530** |
+
+Run time: about 11 s for 500 questions (limit 30 min). Peak memory 1.5 GB (limit 4 GB). Every run is logged in `eval_history.csv`.
+
+Open problems for refinement:
+- **Multiple choice is below chance (0.25).** The model answers "A" on almost every question, though training answers are spread evenly over A to D. It learned the format, not the choice.
+- **Completion (0.40)** often needs context from elsewhere in the deck: retrieval over `raw_decks.json` may help.
+- **Read value (0.56)** includes counting questions, which a small model finds hard.
 
 ### 7. Presentation and report (20 pts)
 
