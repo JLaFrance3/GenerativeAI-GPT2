@@ -44,3 +44,8 @@ my_submission/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local run outputs
+run_log.txt
+eval_predictions.json
+train_log.txt
