@@ -18,12 +18,11 @@ Based on `final_project_slides.pdf`. Check off tasks as they are done, and put a
 
 | Name | GitHub | Main area |
 | --- | --- | --- |
-| | | |
-| | | |
-| | | |
-| | | |
-| | | |
-| | | |
+| Jean | | |
+| Brandon | | |
+| Zak | | |
+| Dan | | |
+| Max | | |
 
 ## How we work
 
@@ -36,13 +35,13 @@ Based on `final_project_slides.pdf`. Check off tasks as they are done, and put a
 
 ## Tasks
 
-### 0. Team setup (due Sun, Nov 15)
+### 0. Team setup (done)
 
-- [ ] **Every member submits here: the full names of all members of your team (including you)**
+- [x] **Every member submits here: the full names of all members of your team (including you)**
   - Each member submits the team list on Canvas ("Final project: team list"). Anyone not on a submitted list is placed in a team at random.
-- [ ] Create the private team GitHub repo and invite every member
-- [ ] Add PLAN.md, README.md, and .gitignore
-- [ ] Fill in the Team table above
+- [x] Create the private team GitHub repo and invite every member
+- [x] Add PLAN.md, README.md, and .gitignore
+- [x] Fill in the Team table above
 
 ### 1. Get started (this week)
 
