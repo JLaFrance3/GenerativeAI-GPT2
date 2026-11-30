@@ -1,15 +1,20 @@
 """Leaderboard submission. The grader imports this file and calls predict(prompts).
 
-Based on the course submission_template/predict.py, with two changes:
+Based on the course submission_template/predict.py, with three changes:
   1. fit_prompt() shortens long prompts by cutting lines from the code in the
      Input section, so the instruction and "### Response:" are never cut off.
      The training notebook uses the same function, so training and prediction
      see prompts in the same shape.
   2. Prompts are sorted by length before batching, so batches waste less time on padding.
+  3. Multiple-choice questions are answered by scoring options, not by generating a letter.
+     Generating a letter gives "A" almost every time. Instead, pick_option() asks the model
+     how likely each option's text is as the response and returns the letter of the most
+     likely one.
 
 Runs on CPU with no internet. Everything it loads is in weights/.
 """
 import os
+import re
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, StoppingCriteria, StoppingCriteriaList
@@ -105,14 +110,67 @@ def _generate(tok, model, id_lists):
     return answers
 
 
-def predict(prompts):
-    """prompts: list of full Alpaca-format prompts. Returns one answer string per prompt."""
-    tok, model = _load()
-    ids = [fit_prompt(tok, p, CONTEXT - MAX_NEW_TOKENS) for p in prompts]
-    order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
+_OPTION = re.compile(r'^([A-D])\) (.+)$', re.M)
+
+
+def mc_options(prompt):
+    """The four option texts of a multiple-choice prompt, in A-D order, or None if it is not one."""
+    instruction = prompt.split('### Input:')[0].split('### Response:')[0]
+    if 'Answer with the letter only' not in instruction:
+        return None
+    found = dict(_OPTION.findall(instruction))
+    if sorted(found) != list('ABCD'):
+        return None
+    return [found[c] for c in 'ABCD']
+
+
+def pick_option(tok, model, prompt, options):
+    """Letter of the option whose text has the highest total log-probability after the prompt.
+
+    The prompt is run once; its cache is copied to the four options, which run as one batch.
+    Logits are kept only where they score option tokens, which keeps memory low on CPU."""
+    opts = [tok.encode(o) for o in options]
+    width = max(len(o) for o in opts)
+    ctx = fit_prompt(tok, prompt, CONTEXT - width)
+    dev = model.device
+    with torch.no_grad():
+        first = model(input_ids=torch.tensor([ctx], device=dev), use_cache=True, logits_to_keep=1)
+        cache = first.past_key_values
+        cache.batch_repeat_interleave(len(opts))
+        pad = tok.eos_token_id
+        ids = torch.tensor([o + [pad] * (width - len(o)) for o in opts], device=dev)
+        attn = torch.tensor([[1] * (len(ctx) + len(o)) + [0] * (width - len(o)) for o in opts], device=dev)
+        rest = model(input_ids=ids[:, :-1], attention_mask=attn[:, :-1], past_key_values=cache).logits \
+            if width > 1 else ids.new_zeros((len(opts), 0, first.logits.shape[-1]), dtype=first.logits.dtype)
+        # row r, step j predicts opts[r][j]: step 0 from the prompt's last logit, step j>0 from rest[:, j-1]
+        logits = torch.cat([first.logits[:, -1:].expand(len(opts), -1, -1), rest], dim=1)
+        logp = torch.log_softmax(logits.float(), -1).gather(2, ids.unsqueeze(-1)).squeeze(-1)
+    mask = attn[:, len(ctx):].to(logp.dtype)
+    scores = (logp * mask).sum(1).tolist()
+    return 'ABCD'[max(range(4), key=scores.__getitem__)]
+
+
+def answer_prompts(tok, model, prompts):
+    """One answer per prompt: option scoring for multiple choice, greedy decoding for the rest.
+    The training notebook calls this too, so its scores match the submission."""
     answers = [''] * len(prompts)
+    rest = []
+    for i, p in enumerate(prompts):
+        options = mc_options(p)
+        if options:
+            answers[i] = pick_option(tok, model, p, options)
+        else:
+            rest.append(i)
+    ids = {i: fit_prompt(tok, prompts[i], CONTEXT - MAX_NEW_TOKENS) for i in rest}
+    order = sorted(rest, key=lambda i: len(ids[i]))
     for k in range(0, len(order), BATCH):
         idx = order[k:k + BATCH]
         for i, a in zip(idx, _generate(tok, model, [ids[i] for i in idx])):
             answers[i] = a
     return answers
+
+
+def predict(prompts):
+    """prompts: list of full Alpaca-format prompts. Returns one answer string per prompt."""
+    tok, model = _load()
+    return answer_prompts(tok, model, prompts)

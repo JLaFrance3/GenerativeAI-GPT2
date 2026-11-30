@@ -65,6 +65,7 @@ Jean, Brandon, Zak, Dan, Max
 Pick a few, test each on held-out decks, and record the result even if it fails.
 
 - [ ] Prompt engineering in `predict` (shorter instruction, one or two solved examples)
+- [x] Multiple choice by option scoring in `predict` (see "Multiple-choice option scoring" below)
 - [ ] Retrieval (RAG): ship the raw decks in `weights/`, put similar lines in the prompt
 - [ ] Several agents on one model (router, writer, checker)
 - [ ] Model changes: LoRA vs. full fine-tuning, a new output head, decoding that only allows valid code
@@ -97,9 +98,27 @@ Pick a few, test each on held-out decks, and record the result even if it fails.
 Run time: about 11 s for 500 questions (limit 30 min). Peak memory 1.5 GB (limit 4 GB). Every run is logged in `eval_history.csv`.
 
 Open problems for refinement:
-- **Multiple choice is below chance (0.25).** The model answers "A" on almost every question, though training answers are spread evenly over A to D. It learned the format, not the choice.
+- **Multiple choice is below chance (0.25).** The model answers "A" on almost every question, though training answers are spread evenly over A to D. It learned the format, not the choice. Fixed by option scoring (below).
 - **Completion (0.40)** often needs context from elsewhere in the deck: retrieval over `raw_decks.json` may help.
 - **Read value (0.56)** includes counting questions, which a small model finds hard.
+
+### Multiple-choice option scoring
+
+`predict.py` no longer generates a letter for multiple-choice prompts. It scores each option's text as the response (total log-probability under the fine-tuned model) and returns the letter of the highest. Same weights as the baseline (retrained with `baseline.ipynb` settings, except 8 examples per micro-batch instead of 2; effective batch still 8).
+
+Pickers compared on all 486 reference MC questions:
+
+| Picker | All MC | mc_element | mc_stage | mc_value |
+| --- | --- | --- | --- | --- |
+| Letter, greedy (baseline) | 0.249 | 0.192 | 0.295 | 0.229 |
+| Letter, minus average letter score | 0.257 | 0.221 | 0.304 | 0.223 |
+| **Option text, total log-prob (shipped)** | **0.428** | 0.471 | 0.314 | 0.537 |
+| Option text, mean log-prob per token | 0.377 | 0.298 | 0.396 | 0.400 |
+| Option text, minus score with empty input | 0.368 | 0.394 | 0.188 | 0.566 |
+
+Course `evaluate.py`, 500 questions, CPU: overall 0.532 → **0.574**, multiple choice 0.256 → **0.424**; the other types are unchanged. Run time 256 s, peak memory 2.4 GB. The prompt runs once and its cache is shared by the four options.
+
+Caveat: the picker was chosen on the reference set, so the 0.424 is slightly optimistic.
 
 ### 7. Presentation and report (20 pts)
 
