@@ -61,7 +61,7 @@ print('ref:  ', collections.Counter(q['type'] for q in ref))'''),
     print('ANSWER:', q['answer'])
     print()'''),
 
-('md', '## 2. Before: plain GPT-2\n\n`answer_all` runs the same code as `predict.py` (shorten the prompt, greedy decoding, keep the first line) with whatever model we pass in. We score a balanced sample of reference questions, picked the same way as `evaluate.py` does.'),
+('md', '## 2. Before: plain GPT-2\n\n`answer_all` runs the same code as `predict.py` (option scoring for multiple choice; for the rest, shorten the prompt, greedy decoding, keep the first line) with whatever model we pass in. We score a balanced sample of reference questions, picked the same way as `evaluate.py` does.'),
 
 ('code', r'''from transformers import AutoTokenizer, AutoModelForCausalLM
 
@@ -71,14 +71,7 @@ model = AutoModelForCausalLM.from_pretrained('gpt2').to(device)
 
 def answer_all(model, prompts):
     model.eval()
-    ids = [P.fit_prompt(tok, p, MAX_LEN - P.MAX_NEW_TOKENS) for p in prompts]
-    order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
-    answers = [''] * len(prompts)
-    for k in range(0, len(order), 16):
-        idx = order[k:k + 16]
-        for i, a in zip(idx, P._generate(tok, model, [ids[i] for i in idx])):
-            answers[i] = a
-    return answers
+    return P.answer_prompts(tok, model, prompts)
 
 def pick(questions, n, seed=0):
     """n questions, the same number of each type (same as evaluate.py)."""
