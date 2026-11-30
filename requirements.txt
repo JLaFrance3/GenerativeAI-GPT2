@@ -1,0 +1,7 @@
+# The same versions as the leaderboard grader (and the course Colab, Fall 2026).
+# Use Python 3.13.  pip install -r requirements.txt
+torch==2.11.0
+transformers==5.22.0
+tiktoken==0.14.0
+numpy==2.4.6
+pandas==2.2.3

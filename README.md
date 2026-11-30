@@ -10,11 +10,29 @@ Use Python 3.13 (same versions as the leaderboard grader):
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt    # for a GPU on Windows/Linux, install torch first:
+                                   # pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+pip install jupyter
 ```
 
-The project data (`train_questions.json`, `reference_questions.json`, `raw_decks.json`) comes from the course zip and is not committed. Put it in `data/`.
+The course files (`train_questions.json`, `reference_questions.json`, `raw_decks.json`, `score.py`, `evaluate.py`) come from the course zip and are not committed. Put them in `data/`, or keep the unzipped `final_project_data/` folder next to this repo.
+
+## What's here
+
+| Path | What it is |
+| --- | --- |
+| `baseline.ipynb` | Baseline model: score plain GPT-2, fine-tune on all training questions, score again, save the submission. |
+| `submission/predict.py` | What the leaderboard runs. The trained model goes in `submission/weights/` (not committed). |
+| `tools/run_evaluate.py` | Runs the course `evaluate.py` unchanged; also works on Windows. |
+| `tools/build_notebook.py` | Rebuilds `baseline.ipynb` from plain Python (easier to review in PRs). |
+
+## Test a submission
+
+```bash
+python tools/run_evaluate.py submission --n 100   # quick: 25 per type, CPU like the grader
+python tools/run_evaluate.py submission           # 500 questions, like the hidden test
+```
 
 ## Team
 
