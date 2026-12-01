@@ -17,9 +17,9 @@ Jean, Brandon, Zak, Dan, Max
 
 ## The task
 
-- GPT-2 small (124M parameters) answers questions about semiconductor simulation code: Silvaco Victory Process, Victory Device/Atlas, SPICE.
-- Graded on 500 hidden questions from unseen decks: CPU only, 4 GB, 30 minutes.
-- Four question types, 125 of each:
+- GPT-2 small (124M parameters) answers questions about semiconductor simulation code written for Silvaco Victory Process, Victory Device/Atlas and SPICE.
+- The course grades it on 500 hidden questions from decks we have not seen. It has to run on CPU only, in 4 GB of memory, within 30 minutes.
+- There are four question types, 125 of each:
 
 | Type | Example | Scored by |
 | --- | --- | --- |
@@ -30,46 +30,45 @@ Jean, Brandon, Zak, Dan, Max
 
 ---
 
-## Baseline: plain vs fine-tuned
+## Baseline before and after fine-tuning
 
 ![w:1000](charts/baseline.png)
 
-Full fine-tune, all 14,676 training questions, 2 epochs, lr 5e-5, loss on answer tokens only. Overall 0.025 → **0.530**.
+Full fine-tune on 14,676 training questions, 2 epochs, lr 5e-5. Overall went from 0.025 to 0.530.
 
 ---
 
-## Our own test set and an ablation
+## Our own test set and how many epochs to train
 
-- 41 of 411 decks held out (10%, split by deck, not by question): 1,461 questions.
+- We held out 41 of 411 whole decks (10%), which gives 1,461 test questions.
 
 ![w:950](charts/epochs.png)
 
-Third epoch helps most on counting and completion: 0.559 → **0.594**.
+The third epoch helps most on counting and completion. Overall went from 0.559 to 0.594.
 
 ---
 
-## Error analysis: what the model gets wrong
+## Error analysis of the fine-tuned model
 
-- **MC below chance (0.22):** answered "A" almost every time. It learned the format, not the choice.
-- **Element kind at chance:** "What kind of element is `C6`?" → subcircuit (gold: capacitor). The first letter gives it away.
-- **Which simulator:** Victory Device code → "SPICE netlist", despite `go atlas`, `SOLVE`.
-- **Counting off by one:** 7 LINE statements → 6; 5 ELECTRODE → 4.
-- **Completion:** right command, wrong parameters, or a different statement (`DEPOSIT` for a `LITHOGRAPHY` line).
+- Multiple choice scored 0.22, which is below chance. The model answered "A" almost every time. It learned to give a letter but could not pick the right one.
+- Element kind was at chance. Asked "What kind of element is `C6`?", it said subcircuit. The correct answer is capacitor, and the first letter of the name tells you that.
+- It mixed up simulators. It called Victory Device code a "SPICE netlist" even though the code contains `go atlas` and `SOLVE`.
+- Counts were off by one. It counted 6 for 7 LINE statements and 4 for 5 ELECTRODE statements.
+- On completion it wrote the right command with wrong parameters, or a different statement, such as `DEPOSIT` for a `LITHOGRAPHY` line.
 
 ---
 
-## Fix 1: score the options, not the letter
+## Fix 1 scores each option's text
 
 ![w:950](charts/mc_pickers.png)
 
-Score each option's text under the model, pick the highest. Reference MC 0.256 → **0.424**, overall 0.532 → **0.574**.
-Caveat: picker chosen on the reference set, so slightly optimistic.
+We score each option's text and pick the highest. Reference MC went from 0.256 to 0.424 and overall from 0.532 to 0.574. We chose the picker on the reference set, so this is slightly optimistic.
 
 ---
 
-## Fix 2 (negative result): retrieval for completion
+## Fix 2, retrieval for completion, did not help
 
-- TF-IDF over 21,567 deck lines; top 5 similar lines added as `### Context:`; own deck left out in training.
+- We indexed 21,567 deck lines with TF-IDF and added the 5 most similar lines to the prompt under `### Context:`. In training we left out the question's own deck.
 
 | Model | Completion (998 ref. q.) |
 | --- | --- |
@@ -77,22 +76,22 @@ Caveat: picker chosen on the reference set, so slightly optimistic.
 | Context at test time only | 0.320 |
 | Trained with context | 0.349 |
 
-- +0.002, inside the bootstrap interval: no real gain. The answer line is retrieved for only 74 of 998 questions.
-- Not shipped.
+- The gain is +0.002, which is inside the bootstrap interval, so there is no real gain. The search retrieves the answer line for only 74 of 998 questions.
+- We did not ship it.
 
 ---
 
-## Fix 3: rule router with model fallback (template (d))
+## Fix 3 is a rule router with model fallback, template (d)
 
-- Python rules answer five families: count, element kind, which simulator, read value, value option.
-- A rule returns nothing when it is unsure; the question then goes to the model.
-- Rules built from training decks only; ~0.02 s for 2,094 questions.
+- Python rules answer five families of question: count, element kind, which simulator, read value and value option.
+- A rule returns nothing when it is unsure. The question then goes to the model.
+- We built the rules from training decks only. They take about 0.02 s for 2,094 questions.
 
 ![h:300](charts/router.png)
 
 ---
 
-## Model only vs model + tools: be honest
+## Model only versus model + tools
 
 | | Model only | Model + rules |
 | --- | --- | --- |
@@ -100,9 +99,9 @@ Caveat: picker chosen on the reference set, so slightly optimistic.
 | Reference overall | 0.574 | **0.828** |
 | Write line / completion | 0.993 / 0.414 | unchanged |
 
-- The jump is rules, not a smarter model. The model alone still does what it did.
-- Rules match the question generator's phrasings (858 of 861 reference questions); a new phrasing falls back to the model.
-- Rules answered 249 of 500 reference questions, all right.
+- The whole jump comes from the rules. The model by itself is no better than before.
+- The rules match the phrasings of the question generator on 858 of 861 reference questions. A question with a new phrasing goes to the model.
+- The rules answered 249 of 500 reference questions and got all of them right.
 
 ---
 
@@ -127,16 +126,16 @@ Caveat: picker chosen on the reference set, so slightly optimistic.
 | Final model | <span class="todo">TODO</span> | | | | |
 | Hidden leaderboard | <span class="todo">TODO</span> | | | | |
 
-Run time ~5 min for 500 questions on CPU (limit 30), peak memory 2.0 GB (limit 4). 124.4M parameters.
+The run takes about 5 min for 500 questions on CPU (limit 30) and peaks at 2.0 GB of memory (limit 4). The model has 124.4M parameters.
 
 ---
 
 ## What didn't work
 
-- Picking the letter directly: stuck at chance (0.25).
-- Option scoring alone on element kind and simulator: ~0.3, it prefers generally likely text.
-- Retrieval for completion: no gain; the search rarely finds the missing line.
-- Retrieved context without training on it: worse (0.320 vs 0.347).
+- Asking the model for the letter stayed at chance (0.25).
+- Option scoring alone got about 0.3 on element kind and simulator questions. It prefers text that is likely in general.
+- Retrieval for completion gave no gain. The search rarely finds the missing line.
+- Adding retrieved context without training on it made completion worse (0.320 versus 0.347).
 - Completion is still the weakest type (0.41). <span class="todo">TODO: update after reranking slice</span>
 
 ---
