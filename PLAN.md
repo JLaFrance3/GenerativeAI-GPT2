@@ -67,6 +67,7 @@ Pick a few, test each on held-out decks, and record the result even if it fails.
 - [ ] Prompt engineering in `predict` (shorter instruction, one or two solved examples)
 - [x] Multiple choice by option scoring in `predict` (see "Multiple-choice option scoring" below)
 - [x] Retrieval (RAG): ship the raw decks in `weights/`, put similar lines in the prompt (see "Retrieval for completion" below: no real gain)
+- [x] Route by question family (template (d)): Python rules answer counting, element kind, simulator and value questions, the model answers the rest (see "Rules before the model" below)
 - [ ] Several agents on one model (router, writer, checker)
 - [ ] Model changes: LoRA vs. full fine-tuning, a new output head, decoding that only allows valid code
 
@@ -192,6 +193,59 @@ Error analysis (3 epochs; full list from `tools/error_report.py`):
 - **Read value (ex_value 0.86) mostly picks the wrong region or element** when several are close: REGION `number` for oxide → 2 (gold 3).
 - **Write line (0.98):** misses are near-misses (`n.ion=200000` for 2000000, a repeated `bca n.ion=10000`).
 - **Completion (0.41):** often the right command with wrong parameters (an `M16` MOSFET line with the wrong nodes scores 0.62), or a different statement altogether when the missing line is a one-off (a `LITHOGRAPHY` line answered with `DEPOSIT`).
+
+### Rules before the model
+
+`predict.py` now answers five question families with Python rules before it asks the model, as the router of template (d). `rule_answer()` tries the rule for the prompt's phrasing. Every rule is a named function with a docstring. A rule returns None when the phrasing is new or the code gives no clear answer, and the question then goes to the model as before. Same weights as "Multiple-choice option scoring", no retraining.
+
+| Rule | Family | How it answers |
+| --- | --- | --- |
+| `count_statements` | ex_count | Counts the lines whose first word is the keyword, in any case. Comments and continuation lines never start with the keyword, so they never count. For "How many resistors", a line counts when its first word is a SPICE name: the kind's letter, then only letters, digits and `_`. That rule keeps `i++;` in embedded JavaScript and `C11=90pF` parameter lines out. |
+| `element_kind` | mc_element | The first letter of the element name gives the kind: R resistor, C capacitor, M MOSFET, X subcircuit, and so on. It picks the option with that text. |
+| `tool_option` | mc_stage | `classify_tool` lets every line vote by its first word. `go atlas` and Atlas mixed-mode directives such as `.BEGIN` or `.NUMERIC` count 5. A word only one Silvaco tool uses counts 1: DEPOSIT or ETCH for Victory Process, REMESH or REFINE for Victory Mesh, SOLVE or MODELS for Victory Device. Other dot directives and element lines vote SPICE. Words several tools share, such as SAVE, LOAD, LINE and MATERIAL, do not vote. A tie goes to the model. |
+| `read_value` | ex_value | Finds the first statement with the command that names the material, electrode or region, or the SPICE line of the element, and returns the key's value as written. A statement with `material=oxide` wins over one with the bare word `oxide`. |
+| `value_option` | mc_value | `read_value`, then the one option equal to it as the scorer compares values, so `1n` equals `1e-9`. |
+
+We built the rules from `data/train_split.json` only, by grouping questions by phrasing and reading each wrong rule answer. One fix came from a reference question. Its code has `DEPOSIT oxide thickness=0` above `DEPOSIT material=oxide thickness=1`, and the gold answer is 1, so a `key=value` match now wins over a bare word. That fix changed no training answer.
+
+`python tools/check_rules.py data/train_questions.json` runs only the rules, with no model, in about 3 s. It prints how often each rule answers, its score when it answers, the phrasings it skipped and every wrong rule answer:
+
+| Family | All 14,676 training questions: answered, score | Held-out decks | Reference, all 2,094 |
+| --- | --- | --- | --- |
+| ex_count | 1,643 of 1,643, 1.000 | 158 of 158, 1.000 | 216 of 216, 1.000 |
+| ex_value | 1,157 of 1,157, 0.999 | 118 of 118, 1.000 | 159 of 159, 1.000 |
+| mc_element | 808 of 808, 1.000 | 59 of 59, 1.000 | 104 of 104, 1.000 |
+| mc_stage | 1,592 of 1,603, 0.999 | 159 of 159, 1.000 | 204 of 207, 1.000 |
+| mc_value | 1,133 of 1,134, 1.000 | 119 of 119, 1.000 | 175 of 175, 1.000 |
+
+The rules skip 11 training mc_stage snippets with tied votes and one mc_value question. They get 3 training questions wrong: two snippets of Victory Mesh code full of SET, LOOP and SYSTEM lines, and one SPICE value written as a quoted expression, `L='0.15E-6 *(1 + subparam_w/10)'`, where the gold answer is `'0.15E-6`.
+
+Results, course `evaluate.py` on CPU, same weights before and after:
+
+| Family | Held-out decks, n | Before | After | Reference default, n | Before | After |
+| --- | --- | --- | --- | --- | --- | --- |
+| mc_element | 59 | 0.305 | **1.000** | 20 | 0.600 | **1.000** |
+| mc_stage | 159 | 0.321 | **1.000** | 63 | 0.286 | **0.984** |
+| mc_value | 119 | 0.546 | **1.000** | 42 | 0.548 | **1.000** |
+| ex_count | 158 | 0.304 | **1.000** | 67 | 0.269 | **1.000** |
+| ex_value | 118 | 0.856 | **1.000** | 58 | 0.879 | **1.000** |
+| gen_line | 98 | 0.993 | 0.993 | 125 | 0.943 | 0.943 |
+| complete_line | 750 | 0.414 | 0.414 | 125 | 0.375 | 0.375 |
+| **Multiple choice** | 337 | 0.398 | **1.000** | 125 | 0.424 | **0.992** |
+| **Read value** | 276 | 0.540 | **1.000** | 125 | 0.552 | **1.000** |
+| **Overall** | 1,461 | **0.586** | **0.852** | 500 | **0.574** | **0.828** |
+
+- Rules answer 249 of the 500 reference questions, and all 249 answers are right. The one remaining multiple-choice miss is an mc_stage snippet of only `set` lines, which gives no votes, so the model answered it and got it wrong.
+- Write line and completion do not change: no rule matches them, and their prompts reach the model unchanged.
+- The held-out "before" column is optimistic. The shipped weights were trained on all training decks, held-out decks included. The rules never use the weights, so the "after" column for the five rule families does not depend on that.
+- Run time on 500 reference questions: 289 s before, 315 s after. Peak memory: 2.3 GB before, 2.0 GB after. The machine was shared during both runs, with a load average near 25 on 20 cores, so the times are noisy. The rules take 0.02 s for all 2,094 reference questions. Held-out decks, 1,461 questions: 1,063 s before, 930 s after.
+
+What it changed, and why. The model scores options by how likely their text is in general, and it cannot count, so it scored about 0.3 on mc_element, mc_stage and ex_count and 0.55 on mc_value. On ex_value it mostly picked the wrong region or element. The answer is in the code in every case, and a few lines of Python read it exactly. Real held-out examples where the model was wrong and the rule is right:
+- `train-01948` (raw075) "How many DIFFUSE statements are in the code below?" Gold 3, model 2, rule 3. The model's count was one short, as in the error analysis above.
+- `train-05198` (raw186) "What kind of element is `vclk`?" with options current source, voltage source, inductor, capacitor. Gold B, model D (capacitor), rule B: `vclk` starts with `v`, a voltage source.
+- `train-13000` (raw462) "What is the value of `thickness` in the ETCH of aluminum?" with options 0.8, 0.88, 0, 1.1. Gold B, model C, rule B: `read_value` finds the ETCH line with `material=aluminum` and reads `thickness=0.88`.
+
+Limits: the rules match the phrasings of the question generator. The course page says `reference_questions.json` has exactly the format of the hidden test, and the rules answer 858 of its 861 questions in these five families. A new phrasing goes to the model, so it scores as it did before.
 
 ### 7. Presentation and report (20 pts)
 

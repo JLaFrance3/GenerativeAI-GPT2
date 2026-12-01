@@ -27,6 +27,7 @@ The course files (`train_questions.json`, `reference_questions.json`, `raw_decks
 | `tools/train.py` | The baseline training as a script; `--rag` trains with retrieved context for completion questions. Writes a submission folder (e.g. `runs/rag/`). |
 | `tools/split_decks.py` | Our own test set: holds out the decks in `splits/heldout_decks.json` and writes `data/train_split.json` and `data/test_split.json`. `train.py --heldout` trains without them. |
 | `tools/error_report.py` | Scores per type and family for several evaluation runs side by side, plus real wrong answers (Markdown). |
+| `tools/check_rules.py` | Runs only the rules in `submission/predict.py` (no model) on question files: how often each rule answers, its score, the phrasings it skips and its wrong answers. |
 | `tools/run_evaluate.py` | Runs the course `evaluate.py` unchanged; also works on Windows. |
 | `tools/build_notebook.py` | Rebuilds `baseline.ipynb` from plain Python (easier to review in PRs). |
 
