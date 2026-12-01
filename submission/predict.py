@@ -414,7 +414,13 @@ def classify_tool(code):
         if len(toks) > 1 and toks[1].startswith(('=', '+=')):
             continue
         if word == 'go':
-            tool = GO_TOOLS.get(toks[1].lower()) if len(toks) > 1 else None
+            first = toks[1].lower() if len(toks) > 1 else ''
+            spaced = ' '.join(toks[1:3]).lower()
+            tool = GO_TOOLS.get(first) or GO_TOOLS.get(spaced.replace(' ', ''))
+            if spaced.startswith(('victory process', 'victory device', 'victory mesh')):
+                tool = {'victory process': 'process',
+                        'victory device': 'device',
+                        'victory mesh': 'mesh'}[spaced]
             if tool:
                 votes[tool] += 5
         elif word in MIXED_MODE_DIRECTIVES:
@@ -432,6 +438,11 @@ def classify_tool(code):
         elif _SPICE_NAME.fullmatch(word) and len(toks) >= 3 and '=' not in toks[1] + toks[2]:
             votes['spice'] += 1
     ranked = votes.most_common(2)
+    if not ranked:
+        lines = [line.strip() for line in code.splitlines()
+                 if line.strip() and not line.strip().startswith(('#', '*', '$', '//'))]
+        if lines and all(line.split()[0].lower() == 'set' for line in lines if line.split()):
+            return 'mesh'
     if not ranked or len(ranked) == 2 and ranked[0][1] == ranked[1][1]:
         return None
     return ranked[0][0]
