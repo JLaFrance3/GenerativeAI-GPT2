@@ -24,7 +24,8 @@ The course files (`train_questions.json`, `reference_questions.json`, `raw_decks
 | --- | --- |
 | `baseline.ipynb` | Baseline model: score plain GPT-2, fine-tune on all training questions, score again, save the submission. |
 | `submission/predict.py` | What the leaderboard runs. The trained model goes in `submission/weights/` (not committed). |
-| `tools/train.py` | The baseline training as a script; `--rag` trains with retrieved context for completion questions. Writes a submission folder (e.g. `runs/rag/`). |
+| `tools/train.py` | The baseline training as a script; `--rag` trains with retrieved context for completion questions, `--extra FILE` adds generated questions. Writes a submission folder (e.g. `runs/rag/`). |
+| `tools/build_extra_data.py` | Makes 13,969 more training questions (completion, counting, read value) from `raw_decks.json` in the course format, leaving out the held-out decks. Writes `data/extra_questions.json`. |
 | `tools/split_decks.py` | Our own test set: holds out the decks in `splits/heldout_decks.json` and writes `data/train_split.json` and `data/test_split.json`. `train.py --heldout` trains without them. |
 | `tools/error_report.py` | Scores per type and family for several evaluation runs side by side, plus real wrong answers (Markdown). |
 | `tools/check_rules.py` | Runs only the rules in `submission/predict.py` (no model) on question files: how often each rule answers, its score, the phrasings it skips and its wrong answers. |

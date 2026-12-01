@@ -6,6 +6,10 @@ Same training as baseline.ipynb (all training questions, loss on answer tokens o
     python tools/train.py --out runs/base             # baseline, no retrieval
     python tools/train.py --out runs/rag --rag        # completion prompts get retrieved context
     python tools/train.py --out runs/h --heldout      # leave our test decks (splits/heldout_decks.json) out
+    python tools/train.py --out runs/x --heldout --extra data/extra_questions.json   # add generated questions
+
+--extra adds questions from tools/build_extra_data.py (same fields as train_questions.json).
+With --heldout, any from the held-out decks are dropped.
 
 With --rag, every completion question in training gets similar lines from raw_decks.json
 under "### Context:" (predict.add_context). Its own deck is left out of the search,
@@ -44,6 +48,7 @@ ap.add_argument('--quick', action='store_true', help='smoke test: 400 training q
 ap.add_argument('--heldout', action='store_true',
                 help='leave the decks in splits/heldout_decks.json out of training and out of the retrieval index')
 ap.add_argument('--save-each-epoch', action='store_true', help='also save OUT/epoch1, OUT/epoch2, ... after each epoch')
+ap.add_argument('--extra', nargs='*', default=[], help='more training questions (JSON files), e.g. data/extra_questions.json')
 args = ap.parse_args()
 
 data_dir = args.data_dir or next(p for p in [os.path.join(REPO, 'data'), os.path.join(REPO, '..', 'final_project_data')]
@@ -79,6 +84,13 @@ if args.heldout:
     held = heldout_decks()
     train = [q for q in train if q['deck'] not in held]
     raw_decks = [d for d in raw_decks if d['deck'] not in held]   # test decks' lines must not be retrievable
+for path in args.extra:
+    with open(path, encoding='utf-8') as f:
+        extra = json.load(f)
+    if args.heldout:
+        extra = [q for q in extra if q['deck'] not in held]
+    train += extra
+    log(f'added {len(extra)} questions from {path}')
 index = P.LineIndex(raw_decks) if args.rag else None
 log(f'{vars(args)} | device {device} | {len(train)} training questions | '
     f'retrieval index: {len(index.lines) if index else "off"}')
