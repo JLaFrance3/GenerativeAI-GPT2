@@ -5,6 +5,7 @@ Same training as baseline.ipynb (all training questions, loss on answer tokens o
 
     python tools/train.py --out runs/base             # baseline, no retrieval
     python tools/train.py --out runs/rag --rag        # completion prompts get retrieved context
+    python tools/train.py --out runs/h --heldout      # leave our test decks (splits/heldout_decks.json) out
 
 With --rag, every completion question in training gets similar lines from raw_decks.json
 under "### Context:" (predict.add_context). Its own deck is left out of the search,
@@ -40,6 +41,9 @@ ap.add_argument('--batch', type=int, default=8, help='effective batch size')
 ap.add_argument('--micro', type=int, default=2, help='examples per micro-batch')
 ap.add_argument('--seed', type=int, default=123)
 ap.add_argument('--quick', action='store_true', help='smoke test: 400 training questions')
+ap.add_argument('--heldout', action='store_true',
+                help='leave the decks in splits/heldout_decks.json out of training and out of the retrieval index')
+ap.add_argument('--save-each-epoch', action='store_true', help='also save OUT/epoch1, OUT/epoch2, ... after each epoch')
 args = ap.parse_args()
 
 data_dir = args.data_dir or next(p for p in [os.path.join(REPO, 'data'), os.path.join(REPO, '..', 'final_project_data')]
@@ -68,8 +72,16 @@ def load(name):
 
 train = load('train_questions.json')
 ref = load('reference_questions.json')
-index = P.load_index(os.path.join(data_dir, 'raw_decks.json')) if args.rag else None
-log(f'{vars(args)} | device {device} | retrieval index: {len(index.lines) if index else "off"}')
+raw_decks = load('raw_decks.json')
+if args.heldout:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from split_decks import heldout_decks  # noqa: E402
+    held = heldout_decks()
+    train = [q for q in train if q['deck'] not in held]
+    raw_decks = [d for d in raw_decks if d['deck'] not in held]   # test decks' lines must not be retrievable
+index = P.LineIndex(raw_decks) if args.rag else None
+log(f'{vars(args)} | device {device} | {len(train)} training questions | '
+    f'retrieval index: {len(index.lines) if index else "off"}')
 
 tok = AutoTokenizer.from_pretrained('gpt2')
 tok.pad_token = tok.eos_token
@@ -110,6 +122,19 @@ def collate(batch):
     return ids.to(device), att.to(device), lab.to(device)
 
 
+def save(folder):
+    """A submission folder: predict.py plus weights/ (with raw_decks.json if retrieval is on)."""
+    weights = os.path.join(folder, 'weights')
+    os.makedirs(weights, exist_ok=True)
+    model.save_pretrained(weights)
+    tok.save_pretrained(weights)
+    shutil.copy(os.path.join(REPO, 'submission', 'predict.py'), folder)
+    if args.rag:
+        with open(os.path.join(weights, 'raw_decks.json'), 'w', encoding='utf-8') as f:
+            json.dump(raw_decks, f)
+    log(f'saved {folder}: {sorted(os.listdir(weights))}')
+
+
 t0 = time.time()
 data = [encode(q) for q in (random.sample(train, 400) if args.quick else train)]
 log(f'encoded {len(data)} examples in {time.time() - t0:.0f}s, mean length {sum(len(i) for i, _ in data) / len(data):.0f} tokens')
@@ -138,10 +163,7 @@ for ep in range(args.epochs):
             running = 0.0
     res = evaluate(ref_200)
     log(f'--- after epoch {ep + 1} (200 reference questions): ' + str({k: round(v, 3) for k, v in res.items() if k != 'n'}))
+    if args.save_each_epoch and ep + 1 < args.epochs:
+        save(os.path.join(args.out, f'epoch{ep + 1}'))
 
-model.save_pretrained(out_weights)
-tok.save_pretrained(out_weights)
-shutil.copy(os.path.join(REPO, 'submission', 'predict.py'), args.out)
-if args.rag:
-    shutil.copy(os.path.join(data_dir, 'raw_decks.json'), out_weights)
-log(f'saved {args.out}: {sorted(os.listdir(out_weights))}')
+save(args.out)
