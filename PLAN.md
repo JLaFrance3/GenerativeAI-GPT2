@@ -46,17 +46,18 @@ Jean, Brandon, Zak, Dan, Max
 
 ### 2. Data preparation (10 pts)
 
-- [ ] Explore `train_questions.json` and `raw_decks.json` (question types, deck sizes, answer lengths)
+- [x] Explore `train_questions.json` and `raw_decks.json` (question types, deck sizes, answer lengths)
   - 14,676 training questions in four types: mc, extract, gen, complete
-- [ ] Build more or better training data from `raw_decks.json` only (no outside Silvaco/SPICE examples)
+  - How the course questions are cut from the decks is in "More training questions from raw_decks.json" below. 103 of the 514 decks in `raw_decks.json` have no training questions.
+- [x] Build more or better training data from `raw_decks.json` only (no outside Silvaco/SPICE examples): `tools/build_extra_data.py`, see "More training questions from raw_decks.json" below
   - Ideas: new question types, other lines, a large model writing questions from each deck's description and code
-- [ ] Clean, deduplicate, and balance the data across the four types
-- [ ] Write the data scripts so anyone can rerun them
+- [ ] Clean, deduplicate, and balance the data across the four types (new questions are deduplicated against the course ones; nothing is rebalanced)
+- [x] Write the data scripts so anyone can rerun them (`tools/build_extra_data.py`, seeded)
 
 ### 3. Fine-tuning (part of 35 pts working system)
 
 - [x] Instruction fine-tune GPT-2 small in the Alpaca format, with loss on answer tokens only (`baseline.ipynb`)
-- [ ] Tune the basics: learning rate, epochs, sequence length, batch size (epochs: 3 beats 2, see "Our held-out test set"; try 4 to 5 next)
+- [ ] Tune the basics: learning rate, epochs, sequence length, batch size (epochs: 3 beats 2 with and without the extra data; 4 and 5 not run yet)
 - [ ] Keep the model under 150M parameters (output head and decoding may change)
 - [ ] Save checkpoints outside the repo
 
@@ -74,7 +75,7 @@ Pick a few, test each on held-out decks, and record the result even if it fails.
 ### 5. Our own evaluation (15 pts)
 
 - [x] Before and after scores on our held-out decks, per question type (baseline; redo for the final model)
-- [x] At least one ablation (1 vs 2 vs 3 epochs; retrieval with and without training)
+- [x] At least one ablation (1 vs 2 vs 3 epochs; retrieval with and without training; with and without the extra training questions)
 - [x] Error analysis: what kinds of questions the model gets wrong, with examples (baseline; redo for the final model)
 
 ### 6. Leaderboard submission (35 pts working system)
@@ -246,6 +247,86 @@ What it changed, and why. The model scores options by how likely their text is i
 - `train-13000` (raw462) "What is the value of `thickness` in the ETCH of aluminum?" with options 0.8, 0.88, 0, 1.1. Gold B, model C, rule B: `read_value` finds the ETCH line with `material=aluminum` and reads `thickness=0.88`.
 
 Limits: the rules match the phrasings of the question generator. The course page says `reference_questions.json` has exactly the format of the hidden test, and the rules answer 858 of its 861 questions in these five families. A new phrasing goes to the model, so it scores as it did before.
+
+### More training questions from raw_decks.json
+
+`python tools/build_extra_data.py` writes `data/extra_questions.json`: 13,969 new questions in the exact format of `train_questions.json`, built only from `raw_decks.json` and never from the held-out decks. Train with them by adding `--extra data/extra_questions.json` to `tools/train.py`. The script is seeded, runs in 3 s and gives the same file on every run.
+
+How the course questions are cut from the decks. We matched every training question against `raw_decks.json` to find this:
+- Each deck is cleaned first. Lines ending in `\` and SPICE `+` lines are joined to the line before. Comments (`#`, `*`, `//`), blank lines and `go` lines are dropped, and every line is stripped.
+- A question's input is a run of consecutive cleaned lines, at most 1,000 characters long. Several questions of different types often share one run.
+- In completion questions the missing line is never the first or last line of the run. Its answer is 9 to 156 characters long, with the spaces collapsed.
+- Counting questions count the lines whose first word is the keyword (or, in a netlist, the elements of one kind, such as resistors), from 2 to 9. Read-value questions read one `key=value` from the only statement in the run that names that material, electrode or SPICE element.
+
+The script draws runs the same way. 94.9% of the course completion questions are exact runs of its cleaned lines, and its count and value rules give the course answer for 96% and 90% of the course questions. What it adds:
+
+| Family | From the 370 training decks | From the 103 decks with no course questions | Total |
+| --- | --- | --- | --- |
+| complete_line | 9,823 | 2,121 | 11,944 |
+| ex_count | 963 | 232 | 1,195 |
+| ex_value | 782 | 48 | 830 |
+
+876 drawn questions repeated a course question or an earlier new one and were dropped. `--all-decks` also uses the held-out decks and writes `data/extra_questions_all.json` (15,234 questions), for a final model that is never scored on `data/test_split.json`.
+
+Results. Both models use the baseline settings with `--heldout`: lr 5e-5, effective batch 8 (micro-batch 2), no schedule, seed 123, saved after each epoch. The extra-data model sees 27,184 questions per epoch instead of 13,215, so each of its epochs takes twice as long. These scores come from the course `evaluate.py` with `--gpu` and the pre-router `predict.py`, so they measure the model alone.
+
+Held-out decks, 1,461 questions:
+
+| Type | Base 1 ep | Base 2 ep | Base 3 ep | Extra 1 ep | Extra 2 ep | **Extra 3 ep** |
+| --- | --- | --- | --- | --- | --- | --- |
+| Multiple choice | 0.332 | 0.359 | 0.365 | 0.413 | 0.392 | 0.389 |
+| Read value | 0.460 | 0.536 | 0.580 | 0.493 | 0.569 | **0.656** |
+| Write line | 0.918 | 0.986 | 0.989 | 0.948 | 0.963 | 0.980 |
+| Completion | 0.298 | 0.346 | 0.388 | 0.344 | 0.412 | **0.458** |
+| **Overall** | **0.502** | **0.557** | **0.580** | **0.549** | **0.584** | **0.621** |
+
+Course default, 500 reference questions:
+
+| Type | Base 1 ep | Base 2 ep | Base 3 ep | Extra 1 ep | Extra 2 ep | **Extra 3 ep** |
+| --- | --- | --- | --- | --- | --- | --- |
+| Multiple choice | 0.336 | 0.344 | 0.336 | 0.344 | 0.320 | 0.368 |
+| Read value | 0.440 | 0.584 | 0.576 | 0.464 | 0.632 | **0.696** |
+| Write line | 0.910 | 0.957 | 0.955 | 0.920 | 0.946 | 0.928 |
+| Completion | 0.303 | 0.366 | 0.406 | 0.358 | 0.428 | **0.490** |
+| **Overall** | **0.497** | **0.563** | **0.568** | **0.521** | **0.582** | **0.620** |
+
+With 3 epochs, extra data against none (paired bootstrap, 1,000 resamples, 95% interval):
+
+| Test set | Family | n | Base | Extra | Change | 95% interval |
+| --- | --- | --- | --- | --- | --- | --- |
+| Held-out | complete_line | 750 | 0.388 | 0.458 | +0.070 | +0.047 to +0.095 |
+| Held-out | ex_count | 158 | 0.392 | 0.506 | +0.114 | +0.019 to +0.209 |
+| Held-out | ex_value | 118 | 0.831 | 0.856 | +0.025 | −0.068 to +0.119 |
+| Held-out | gen_line | 98 | 0.989 | 0.980 | −0.009 | −0.022 to +0.005 |
+| Reference | complete_line, all 998 | 998 | 0.363 | 0.441 | +0.077 | +0.058 to +0.096 |
+| Reference | extract | 125 | 0.576 | 0.696 | +0.120 | +0.048 to +0.200 |
+| Reference | gen_line | 125 | 0.955 | 0.928 | −0.027 | −0.056 to +0.001 |
+
+With the rule router from main (`predict.py` at c4856cb), which answers multiple choice and read value without the model:
+
+| Test set | Model | Multiple choice | Read value | Write line | Completion | Overall |
+| --- | --- | --- | --- | --- | --- | --- |
+| Held-out | Base 3 ep | 1.000 | 1.000 | 0.989 | 0.388 | 0.844 |
+| Held-out | **Extra 3 ep** | 1.000 | 1.000 | 0.980 | **0.458** | **0.860** |
+| Reference 500 | Base 3 ep | 0.992 | 1.000 | 0.955 | 0.406 | 0.838 |
+| Reference 500 | **Extra 3 ep** | 0.992 | 1.000 | 0.928 | **0.490** | **0.852** |
+
+What it shows:
+- The extra questions raise completion by about 0.07 to 0.08 on both test sets, well outside the noise. Completion is the type the router leaves to the model, so the gain carries through: overall 0.838 → 0.852 on the reference set.
+- Read value also improves (0.58 → 0.66 held-out, 0.58 → 0.70 reference), mostly in counting. With the router on, the rules answer these instead, so this gain only matters for phrasings the rules skip.
+- Write line drops slightly (−0.01 held-out, −0.03 reference, both intervals touch 0). The new questions dilute the 1,045 gen questions from 8% to 4% of training. Adding new `gen` questions would be the fix to try.
+- Epochs: 3 beats 2 with and without the extra data, on both test sets. 4 and 5 epochs were not run (the runs were stopped to free the GPU). The extra-data model at 2 epochs already beats the base at 3 on completion (0.412 against 0.388).
+- Run-to-run noise: this base 3-epoch run scores 0.580 on the held-out decks, and the earlier run of the same recipe in "Our held-out test set" scored 0.594 (completion 0.388 against 0.407). Differences under about 0.02 per type between two training runs are noise.
+- No leak from the new decks: none of the 750 held-out completion answers appears only in the 103 new decks. Held-out answers that also appear in a training deck gain the most (+0.10, 368 questions), but the others gain too (+0.04, 382 questions). The reference decks are not in `raw_decks.json` at all, and they gain as much.
+
+Real held-out completion questions that the base model missed and the extra-data model gets exactly right:
+- `train-01061` (raw045), a SPICE netlist, missing line between `CLOAD 3 4 0.75PF` and `RBIAS 7 8 2K`. Gold `RC1 3 8 RMOD 1K`. The base answers `VCC 8 0 DC 12` (0.0) and the extra-data model answers the gold.
+- `train-09800` (raw342), a voltage sweep `SOLVE vanode=-0.001` / missing / `SOLVE vanode=-0.1`. Gold `SOLVE vanode=-0.01`. The base answers `LOG outf=$'name'_Geiger.log` (0.0) and the extra-data model answers the gold.
+- `train-08054` (raw279), between `SOLVE vstep = 0.02*$sign vfinal = 0.1*$sign name = drain` and a 0.2 step to 20 V. Gold `SOLVE vstep = 0.1*$sign vfinal = 0.5*$sign name = drain`. The base answers a `LOG outfile` line (0.0) and the extra-data model answers the gold.
+
+A write-line regression: "Write the Victory Process IMPLANT statement with species arsenic, BCA, dose 1.0e15, energy 4 ..." Gold `... bca n.ion=2000000`. The extra-data model writes `n.ion=200000`, one zero short (0.88).
+
+Next: train on every deck with `--extra data/extra_questions_all.json` (no `--heldout`) for the submission, and try 4 epochs and a few hundred new `gen` questions.
 
 ### 7. Presentation and report (20 pts)
 
