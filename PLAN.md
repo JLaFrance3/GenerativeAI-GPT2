@@ -66,7 +66,7 @@ Pick a few, test each on held-out decks, and record the result even if it fails.
 
 - [ ] Prompt engineering in `predict` (shorter instruction, one or two solved examples)
 - [x] Multiple choice by option scoring in `predict` (see "Multiple-choice option scoring" below)
-- [ ] Retrieval (RAG): ship the raw decks in `weights/`, put similar lines in the prompt
+- [x] Retrieval (RAG): ship the raw decks in `weights/`, put similar lines in the prompt (see "Retrieval for completion" below: no real gain)
 - [ ] Several agents on one model (router, writer, checker)
 - [ ] Model changes: LoRA vs. full fine-tuning, a new output head, decoding that only allows valid code
 
@@ -119,6 +119,33 @@ Pickers compared on all 486 reference MC questions:
 Course `evaluate.py`, 500 questions, CPU: overall 0.532 → **0.574**, multiple choice 0.256 → **0.424**; the other types are unchanged. Run time 256 s, peak memory 2.4 GB. The prompt runs once and its cache is shared by the four options.
 
 Caveat: the picker was chosen on the reference set, so the 0.424 is slightly optimistic.
+
+### Retrieval for completion
+
+`predict.py` can add similar code lines from `raw_decks.json` to completion prompts, under `### Context:` before `### Input:`. It turns on only when `weights/raw_decks.json` exists, so the current submission is unchanged. Train with `python tools/train.py --out runs/rag --rag`.
+
+How it works:
+- A TF-IDF index (plain Python, sparse) over the 21,567 unique non-comment lines of `raw_decks.json`, built in 0.4 s when `predict` loads.
+- The query is the 2 lines above and 2 below `<MISSING LINE>` (best of windows 1 to 4). The top 5 lines are added, at most 200 tokens, skipping lines already in the input. Skipping raised the share of questions with the answer in the context from 4.9% to 7.4%.
+- In training, each question's own deck is left out of the search. Every training deck is in `raw_decks.json`, so without this the answer is in the context 20% of the time instead of 7.5%, and the model would learn to copy answers that the hidden decks will not have.
+
+Before training anything: taking the top retrieved line as the answer scores 0.234 on the 998 reference completion questions (model: 0.347), and the best of the top 5 scores 0.338.
+
+Results (same training settings as the baseline; course `evaluate.py`, CPU):
+
+| Model | Completion, 998 ref. questions | Overall, 500 ref. questions |
+| --- | --- | --- |
+| Baseline, no context | 0.347 | 0.558 |
+| Baseline + context at test time only (ablation) | 0.320 | 0.541 |
+| **Trained with context** | **0.349** | 0.565 |
+
+- The gain is +0.002, inside the 95% bootstrap interval of −0.013 to +0.018: no real change. The overall 0.565 differs mostly in read value (0.600 vs 0.560), which retrieval does not touch, so that is run-to-run noise.
+- Fully correct lines rose from 65 to 82, but partial credit fell on other questions (retrieval better on 189, worse on 169).
+- The search is the bottleneck: the answer line is in the context for only 74 of 998 questions. On those, the score rises from 0.548 to 0.572; on the other 924 it stays at 0.330.
+- Context without training with it hurts (0.320), because the model has never seen a `### Context:` section.
+- Cost: run time 26 s → 27 s for 500 questions (only completion prompts change); peak memory 1.3 → 1.4 GB.
+
+Not worth shipping for completion as it is. Ideas if someone picks it up: retrieve whole neighbouring blocks from the most similar deck instead of single lines, or use retrieval for `gen` questions.
 
 ### 7. Presentation and report (20 pts)
 

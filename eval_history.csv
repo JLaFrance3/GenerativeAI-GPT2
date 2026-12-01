@@ -3,3 +3,10 @@ date,submission,questions,n,overall,mc,extract,gen,complete,runtime_s,est_500_mi
 2026-11-29 20:08,my_submission.zip,reference_questions.json,500,0.53,0.224,0.56,0.9361,0.3999,11,0.2,124.4,efa8d83a,61c932f3,cpu
 2026-11-29 21:32,submission,reference_questions.json,500,0.5735,0.424,0.552,0.9427,0.3753,471,7.8,124.4,3b4e6cf3,f1bae567,cpu
 2026-11-29 21:36,submission,reference_questions.json,500,0.5735,0.424,0.552,0.9427,0.3753,256,4.3,124.4,c885fd3a,f1bae567,cpu
+2026-11-30 20:49,submission,reference_questions.json,500,0.5575,0.336,0.56,0.9432,0.391,25,0.4,124.4,e3b7f5ba,d8d068a4,cpu
+2026-11-30 20:55,submission,reference_questions.json,500,0.5575,0.336,0.56,0.9432,0.391,26,0.4,124.4,2fb41cf6,d8d068a4,cpu
+2026-11-30 20:56,runs/base_ctx,reference_questions.json,500,0.5412,0.336,0.56,0.9432,0.3255,52,0.9,124.4,7178395a,770886e1,cpu
+2026-11-30 20:59,submission,ref_complete.json,998,0.3466,0,0,0,0.3466,152,1.3,124.4,2fb41cf6,d8d068a4,cpu
+2026-11-30 21:02,runs/base_ctx,ref_complete.json,998,0.3205,0,0,0,0.3205,175,1.5,124.4,7178395a,770886e1,cpu
+2026-11-30 21:19,runs/rag,reference_questions.json,500,0.565,0.344,0.6,0.9257,0.3905,27,0.4,124.4,98b9f275,781527d6,cpu
+2026-11-30 21:21,runs/rag,ref_complete.json,998,0.3489,0,0,0,0.3489,88,0.7,124.4,98b9f275,781527d6,cpu

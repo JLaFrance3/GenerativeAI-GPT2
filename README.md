@@ -24,6 +24,7 @@ The course files (`train_questions.json`, `reference_questions.json`, `raw_decks
 | --- | --- |
 | `baseline.ipynb` | Baseline model: score plain GPT-2, fine-tune on all training questions, score again, save the submission. |
 | `submission/predict.py` | What the leaderboard runs. The trained model goes in `submission/weights/` (not committed). |
+| `tools/train.py` | The baseline training as a script; `--rag` trains with retrieved context for completion questions. Writes a submission folder (e.g. `runs/rag/`). |
 | `tools/run_evaluate.py` | Runs the course `evaluate.py` unchanged; also works on Windows. |
 | `tools/build_notebook.py` | Rebuilds `baseline.ipynb` from plain Python (easier to review in PRs). |
 
