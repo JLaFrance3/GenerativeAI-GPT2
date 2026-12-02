@@ -249,6 +249,35 @@ What it changed, and why. The model scores options by how likely their text is i
 
 Limits: the rules match the phrasings of the question generator. The course page says `reference_questions.json` has exactly the format of the hidden test, and the rules answer 858 of its 861 questions in these five families. A new phrasing goes to the model, so it scores as it did before.
 
+### Write line rules
+
+`write_line()` in `predict.py` answers write-line questions (family gen_line) in Python, through the same `rule_answer()` router. Every field of the line is in the instruction, so the rule builds the line from it:
+
+- SPICE resistor, capacitor and inductor lines: name, the two nodes, the value. MOSFET lines: name, drain, gate, source, bulk, model, then `W=` and `L=`.
+- `.tran step stop`, `.dc source start stop step` and `.ac dec|oct points start stop`.
+- "Write the ... SOLVE / DEPOSIT / IMPLANT / DIFFUSE / ETCH / DOPING / CONTACT statement with: a; b; c": the command, then one part per field from the table `_GEN_FIELDS`. For example, `drain bias 0.5 V` becomes `vdrain=0.5`, `wet O2 ambient` becomes `weto2`, `N2 flow 5` becomes `f.N2=5`, `start from the previous solution` becomes `previous`. An unknown phrasing or field returns None, and the model answers.
+
+The spelling of each part does not matter. `score.py` compares lines as sets of parts. It ignores the order of flags and `key=value` pairs, case and quotes. It maps aliases such as `thick` to `thickness` and `minutes` to `min`, and it compares numbers by value, so `1e+14` equals `1.0e14`. Only SPICE node order and dot-command argument order count, and the rule keeps the instruction's order there.
+
+We built the field table from the gold lines of `data/train_split.json`. Two reference phrasings never occur in training: `initial (equilibrium) solution`, which becomes `init` (Victory Device `SOLVE init`), and `N2 flow`, which the general `<gas> flow` field covers. `python tools/check_rules.py` now reports gen_line too:
+
+| gen_line | Questions | Rule answered | Score when answered |
+| --- | --- | --- | --- |
+| `train_split.json` | 1,045 | 1,045 | 1.000 |
+| `test_split.json` (held-out decks) | 98 | 98 | 1.000 |
+| `reference_questions.json`, all | 235 | 235 | 1.000 |
+
+The one training line that is not exact is `train-04606`. Its instruction is cut short (`W='1E-6, L='0.15E-6`), while the gold line has the whole quoted expression.
+
+Course `evaluate.py`, 500 reference questions, CPU, 4 threads, from `my_submission.zip`, same weights:
+
+| `predict.py` | Overall | mc | read value | write line | completion | Time | Peak memory |
+|---|---|---|---|---|---|---|---|
+| Before, main at 77d8a8b | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 63 s | 2.0 GB |
+| With `write_line` | **0.870** | 0.992 | 1.000 | **1.000** | 0.489 | 55 s | 2.1 GB |
+
+Rules now answer 125 more of the 500 questions, so the model generates fewer lines and the CPU run is 8 s shorter. Other types score the same.
+
 ### More training questions from raw_decks.json
 
 `python tools/build_extra_data.py` writes `data/extra_questions.json`: 13,969 new questions in the exact format of `train_questions.json`, built only from `raw_decks.json` and never from the held-out decks. Train with them by adding `--extra data/extra_questions.json` to `tools/train.py`. The script is seeded, runs in 3 s and gives the same file on every run.
@@ -390,8 +419,9 @@ Course `evaluate.py`, 500 reference questions. Same weights in every row.
 
 | Run | `predict.py` | Overall | mc | read value | write line | completion | Time | Peak memory |
 |---|---|---|---|---|---|---|---|---|
-| GPU, from `my_submission.zip` | **reranker off (shipped)** | **0.852** | 0.992 | 1.000 | 0.928 | 0.489 | 11 s | 1.5 GB |
-| CPU, 4 threads, from `my_submission.zip` | **reranker off (shipped)** | **0.852** | 0.992 | 1.000 | 0.928 | 0.489 | 63 s | 2.0 GB |
+| CPU, 4 threads, from `my_submission.zip` | **reranker off, `write_line` rules (shipped)** | **0.870** | 0.992 | 1.000 | 1.000 | 0.489 | 55 s | 2.1 GB |
+| GPU, from `my_submission.zip` | reranker off, before `write_line` | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 11 s | 1.5 GB |
+| CPU, 4 threads, from `my_submission.zip` | reranker off, before `write_line` | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 63 s | 2.0 GB |
 | GPU | reranker on | 0.850 | 0.992 | 1.000 | 0.928 | 0.480 | 53 s | 1.7 GB |
 | CPU, 4 threads | reranker on | 0.851 | 0.992 | 1.000 | 0.928 | 0.482 | 442 s | 2.3 GB |
 

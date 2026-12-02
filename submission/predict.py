@@ -14,11 +14,12 @@ Based on the course submission_template/predict.py, with these changes:
      searches the code lines of raw_decks.json for lines like the ones around <MISSING LINE>,
      and add_context() puts the best few in the prompt under "### Context:". Without that file,
      predict behaves exactly as before.
-  5. Rules before the model (template (d) routing). rule_answer() answers four question
+  5. Rules before the model (template (d) routing). rule_answer() answers six question
      families in plain Python when the prompt matches a known phrasing and the code gives
      a clear answer: counting (count_statements), element kind (element_kind), which
-     simulator (tool_option) and reading a value (read_value, value_option). Anything a rule
-     does not match goes to the model as before.
+     simulator (tool_option), reading a value (read_value, value_option) and writing a line
+     from the fields the instruction lists (write_line). Anything a rule does not match goes
+     to the model as before.
   6. Completion questions can get more candidate lines and a reranker (complete_line): lines
      that continue the pattern of the code around <MISSING LINE> (pattern_candidates), beam
      and sampled lines from the model (model_lines), and rerank() picks one by agreement with
@@ -516,6 +517,87 @@ def value_option(instruction, code, options):
     return 'ABCD'[hits[0]] if len(hits) == 1 else None
 
 
+# write_line: the field phrasings of "Write the ... statement with: a; b; c." and the part of
+# the statement each one becomes, from the gold lines of data/train_split.json. The scorer
+# ignores the order of flags and key=value pairs, case, quotes, key aliases (thick, temp,
+# conc) and number spelling (1e+14 = 1.0e14), so one spelling per field scores 1.
+_GEN_FIELDS = [(re.compile(pattern, re.I), part) for pattern, part in (
+    (r'material (\S+)', 'material={}'),
+    (r'thickness (\S+) um', 'thickness={}'),
+    (r'left\.to (\S+)', 'left.to={}'),
+    (r'(\S+) grid divisions', 'divisions={}'),
+    (r'conformal', 'conformal'),
+    (r'max mode', 'max'),
+    (r'dry etch', 'dry'),
+    (r'minutes', 'min'),
+    (r'seconds', 'sec'),
+    (r'hours', 'hour'),
+    (r'species (\S+)', '{}'),
+    (r'dose (\S+) cm\^-2', 'dose={}'),
+    (r'energy (\S+) keV', 'energy={}'),
+    (r'tilt (\S+) degrees', 'tilt={}'),
+    (r'rotation (\S+) degrees', 'rotation={}'),
+    (r'Monte Carlo \(BCA\) model', 'bca'),
+    (r'(\S+) simulated ions', 'n.ion={}'),
+    (r'(dry|wet) (\w+) ambient', '{}{}'),       # dry O2 ambient becomes dryo2
+    (r'(\w+) ambient', '{}'),                   # nitrogen ambient becomes nitrogen
+    (r'temperature (\S+) C', 'temperature={}'),
+    (r'final temperature (\S+) C', 't.final={}'),
+    (r'time (\S+)', 'time={}'),
+    (r'(\w+) flow (\S+)', 'f.{}={}'),           # O2 flow 10 becomes f.o2=10
+    (r'pressure (\S+) atm', 'pressure={}'),
+    (r'electrode (\S+)', 'name={}'),
+    (r'(\w+) bias (\S+) V', 'v{}={}'),          # drain bias 0.5 V becomes vdrain=0.5
+    (r'final voltage (\S+) V', 'vfinal={}'),
+    (r'voltage step (\S+) V', 'vstep={}'),
+    (r'start from the previous solution', 'previous'),
+    (r'initial \(equilibrium\) solution', 'init'),
+    (r'([np])-type', '{}.type'),
+    (r'uniform profile', 'uniform'),
+    (r'concentration (\S+) cm\^-3', 'concentration={}'),
+    (r'region (\S+)', 'region={}'),
+    (r'number (\S+)', 'number={}'),
+    (r'work function (\S+) eV', 'workfunction={}'),
+    (r'([np])\+ polysilicon gate', '{}.poly'),
+)]
+_END = r'\.(?: Answer.*)?$'
+_GEN_STATEMENT = re.compile(r'Write the (?:Victory \w+ )?([A-Z]+)(?: \([^)]*\))? statement with: (.+?)' + _END)
+_GEN_SPICE = [(re.compile('Write the SPICE line for ' + pattern + _END), line) for pattern, line in (
+    (r'(?:resistor|capacitor|inductor) (\S+) between nodes (\S+) and (\S+) with value (\S+?)', '{} {} {} {}'),
+    (r'MOSFET (\S+): drain (\S+), gate (\S+), source (\S+), bulk (\S+), model (\S+?), (\w+=\S+?), (\w+=\S+?)',
+     '{} {} {} {} {} {} {} {}'),
+    (r'a transient analysis with time step (\S+) and stop time (\S+?)', '.tran {} {}'),
+    (r'a DC sweep of source (\S+) from (\S+) to (\S+) in steps of (\S+?)', '.dc {} {} {} {}'),
+    (r'an AC analysis with (\S+) points per decade, from (\S+) to (\S+?)', '.ac dec {} {} {}'),
+    (r'an AC analysis with (\S+) points per octave, from (\S+) to (\S+?)', '.ac oct {} {} {}'),
+)]
+
+
+def write_line(instruction):
+    """gen_line: "Write the SPICE line for resistor R1 between nodes 1 and 2 with value 1k." or
+    "Write the Victory Device SOLVE statement with: electrode gate; gate bias 0 V; ...". Every
+    field is in the instruction, so the line is built from it. None for an unknown phrasing or
+    field."""
+    first = instruction.split('\n')[0].strip()
+    for pattern, line in _GEN_SPICE:
+        m = pattern.match(first)
+        if m:
+            return line.format(*m.groups())
+    m = _GEN_STATEMENT.match(first)
+    if not m:
+        return None
+    parts = [m.group(1)]
+    for field in m.group(2).split('; '):
+        for pattern, part in _GEN_FIELDS:
+            f = pattern.fullmatch(field.strip())
+            if f:
+                parts.append(part.format(*f.groups()))
+                break
+        else:
+            return None
+    return ' '.join(parts)
+
+
 def rule_answer(prompt):
     """The router: the answer of the first rule that matches the prompt, or None to ask the model."""
     instruction, code = split_prompt(prompt)
@@ -523,7 +605,7 @@ def rule_answer(prompt):
     if options:
         return (element_kind(instruction, options) or tool_option(instruction, code, options)
                 or value_option(instruction, code, options))
-    return count_statements(instruction, code) or read_value(instruction, code)
+    return count_statements(instruction, code) or read_value(instruction, code) or write_line(instruction)
 
 
 # ---------------------------------------------------------------------------

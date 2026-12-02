@@ -19,12 +19,16 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'submission'))
 import predict  # noqa: E402
 
-RULE_FAMILIES = ('ex_count', 'ex_value', 'mc_element', 'mc_stage', 'mc_value')
+RULE_FAMILIES = ('ex_count', 'ex_value', 'mc_element', 'mc_stage', 'mc_value', 'gen_line')
 
 
 def phrasing(instruction):
-    """First line of the instruction with `names` blanked, to group questions by template."""
-    return re.sub(r'`[^`]*`', '`X`', instruction.split('\n')[0])
+    """First line of the instruction with `names` (and, for write-line questions, numbers)
+    blanked, to group questions by template."""
+    first = re.sub(r'`[^`]*`', '`X`', instruction.split('\n')[0])
+    if first.startswith('Write the'):
+        first = re.sub(r'(?<![\w.])-?\d[\w.+-]*', 'N', first)
+    return first
 
 
 def main():
