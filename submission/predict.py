@@ -1,6 +1,6 @@
 """Leaderboard submission. The grader imports this file and calls predict(prompts).
 
-Based on the course submission_template/predict.py, with three changes:
+Based on the course submission_template/predict.py, with these changes:
   1. fit_prompt() shortens long prompts by cutting lines from the code in the
      Input section, so the instruction and "### Response:" are never cut off.
      The training notebook uses the same function, so training and prediction
@@ -19,17 +19,23 @@ Based on the course submission_template/predict.py, with three changes:
      a clear answer: counting (count_statements), element kind (element_kind), which
      simulator (tool_option) and reading a value (read_value, value_option). Anything a rule
      does not match goes to the model as before.
+  6. Completion questions get more candidate lines and a reranker (complete_line): lines that
+     continue the pattern of the code around <MISSING LINE> (pattern_candidates), beam and
+     sampled lines from the model (model_lines), and rerank() picks one by agreement with the
+     model's lines, pattern votes and log-probability, skipping lines already in the code.
 
 Runs on CPU with no internet. Everything it loads is in weights/.
 """
 import collections
+import copy
 import json
 import math
 import os
 import re
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer, StoppingCriteria, StoppingCriteriaList
+from transformers import (AutoModelForCausalLM, AutoTokenizer, LogitsProcessor, LogitsProcessorList,
+                          StoppingCriteria, StoppingCriteriaList)
 
 WEIGHTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'weights')
 CONTEXT = 1024          # GPT-2 context length
@@ -232,29 +238,39 @@ def mc_options(prompt):
     return [found[c] for c in 'ABCD']
 
 
-def pick_option(tok, model, prompt, options):
-    """Letter of the option whose text has the highest total log-probability after the prompt.
+def response_logprobs(tok, model, prompt, responses, chunk=8):
+    """Total log-probability of each response (a list of token ids) right after the prompt.
 
-    The prompt is run once; its cache is copied to the four options, which run as one batch.
-    Logits are kept only where they score option tokens, which keeps memory low on CPU."""
-    opts = [tok.encode(o) for o in options]
-    width = max(len(o) for o in opts)
+    The prompt is run once. Its cache is copied to the responses, which run as batches of
+    `chunk` (so memory stays low on CPU however many responses there are). Logits are kept
+    only where they score response tokens."""
+    width = max(len(r) for r in responses)
     ctx = fit_prompt(tok, prompt, CONTEXT - width)
     dev = model.device
+    pad = tok.eos_token_id
+    scores = []
     with torch.no_grad():
         first = model(input_ids=torch.tensor([ctx], device=dev), use_cache=True, logits_to_keep=1)
-        cache = first.past_key_values
-        cache.batch_repeat_interleave(len(opts))
-        pad = tok.eos_token_id
-        ids = torch.tensor([o + [pad] * (width - len(o)) for o in opts], device=dev)
-        attn = torch.tensor([[1] * (len(ctx) + len(o)) + [0] * (width - len(o)) for o in opts], device=dev)
-        rest = model(input_ids=ids[:, :-1], attention_mask=attn[:, :-1], past_key_values=cache).logits \
-            if width > 1 else ids.new_zeros((len(opts), 0, first.logits.shape[-1]), dtype=first.logits.dtype)
-        # row r, step j predicts opts[r][j]: step 0 from the prompt's last logit, step j>0 from rest[:, j-1]
-        logits = torch.cat([first.logits[:, -1:].expand(len(opts), -1, -1), rest], dim=1)
-        logp = torch.log_softmax(logits.float(), -1).gather(2, ids.unsqueeze(-1)).squeeze(-1)
-    mask = attn[:, len(ctx):].to(logp.dtype)
-    scores = (logp * mask).sum(1).tolist()
+        for k in range(0, len(responses), chunk):
+            part = responses[k:k + chunk]
+            n, w = len(part), max(len(r) for r in part)
+            cache = first.past_key_values if k + chunk >= len(responses) else copy.deepcopy(first.past_key_values)
+            cache.batch_repeat_interleave(n)
+            ids = torch.tensor([r + [pad] * (w - len(r)) for r in part], device=dev)
+            attn = torch.tensor([[1] * (len(ctx) + len(r)) + [0] * (w - len(r)) for r in part], device=dev)
+            rest = model(input_ids=ids[:, :-1], attention_mask=attn[:, :-1], past_key_values=cache).logits \
+                if w > 1 else ids.new_zeros((n, 0, first.logits.shape[-1]), dtype=first.logits.dtype)
+            # row r, step j predicts part[r][j]: step 0 from the prompt's last logit, step j>0 from rest[:, j-1]
+            logits = torch.cat([first.logits[:, -1:].expand(n, -1, -1), rest], dim=1)
+            logp = torch.log_softmax(logits.float(), -1).gather(2, ids.unsqueeze(-1)).squeeze(-1)
+            scores += (logp * attn[:, len(ctx):].to(logp.dtype)).sum(1).tolist()
+    return scores
+
+
+def pick_option(tok, model, prompt, options):
+    """Letter of the option whose text has the highest total log-probability after the prompt
+    (response_logprobs; the four options run as one batch)."""
+    scores = response_logprobs(tok, model, prompt, [tok.encode(o) for o in options])
     return 'ABCD'[max(range(4), key=scores.__getitem__)]
 
 
@@ -498,9 +514,317 @@ def rule_answer(prompt):
     return count_statements(instruction, code) or read_value(instruction, code)
 
 
+# ---------------------------------------------------------------------------
+# Completion: candidate lines from the code's own patterns and best-of-N model lines,
+# and a reranker that picks one of them (complete_line).
+# ---------------------------------------------------------------------------
+
+PATTERN_WINDOW = 8      # analogies use lines at most this far from <MISSING LINE>
+PATTERN_TOP = 6         # pattern candidates kept per question, by votes (0 turns them off)
+BEAMS = 4               # beam-search lines per completion question (0 turns beams off)
+SAMPLES = 4             # sampled lines per completion question (0 turns sampling off)
+TEMPERATURE = 0.7       # sampling temperature
+SEED = 352              # sampling seed
+VOTE_WEIGHT = 1.0       # rerank(): weight of a pattern candidate's votes
+GREEDY_WEIGHT = 0.25    # rerank(): bonus for the greedy line
+LOGPROB_WEIGHT = 0.1    # rerank(): weight of the mean log-probability per token
+
+_HEAD = re.compile(r'^\.?[a-z][\w.]*$')
+# score.py's tables, used by line_parts() to compare lines the way the scorer does.
+_SCORER_ELEMENTS = set('mrcvixldq')
+_SCORER_COMMANDS = {'deposit', 'etch', 'implant', 'diffuse', 'solve', 'electrode', 'region', 'doping', 'mesh',
+                    'models', 'material', 'contact', 'method', 'line', 'init', 'go', 'extract', 'save', 'log',
+                    'load', 'set', 'probe', 'quit', 'output', 'refine', 'strip', 'mobility', 'interface',
+                    'mask', 'tonyplot', 'structure', 'beam'}
+_SCORER_KEY_ALIAS = {'thick': 'thickness', 'temp': 'temperature', 'num': 'number', 'reg': 'region',
+                     'conc': 'concentration', 'charac': 'characteristic', 'x.min': 'x.minimum',
+                     'x.max': 'x.maximum', 'y.min': 'y.minimum', 'y.max': 'y.maximum',
+                     'z.min': 'z.minimum', 'z.max': 'z.maximum', 'mat': 'material'}
+_SCORER_FLAG_ALIAS = {'prev': 'previous', 'n.poly': 'n.polysilicon', 'p.poly': 'p.polysilicon',
+                      'minutes': 'min', 'minute': 'min', 'seconds': 'sec', 'second': 'sec', 'hours': 'hour'}
+_NUMBER_PIECE = re.compile(r'(?<![\w.])-\d+(?:\.\d+)?|\d+(?:\.\d+)?')
+
+
+def parses(line):
+    """True if the scorer's parse_statement() accepts `line`: not a comment, and the first token
+    is a command or element name. A line it rejects scores 0 whatever the gold line is."""
+    s = line.strip()
+    if _is_comment(s):
+        return False
+    toks = _TOKEN.findall(re.sub(r'\s*=\s*', '=', s))
+    return bool(toks) and bool(_HEAD.match(toks[0].lower()))
+
+
+def completion_lines(prompt):
+    """(stripped code lines, index of <MISSING LINE>) of a completion prompt, or None if the
+    prompt has no <MISSING LINE>."""
+    _, code = split_prompt(prompt)
+    lines = [line.strip() for line in code.split('\n')]
+    m = next((i for i, line in enumerate(lines) if line == '<MISSING LINE>'), None)
+    return None if m is None else (lines, m)
+
+
+def _pieces(line):
+    """line split into alternating text and number pieces: even indices text, odd numbers.
+    Digits inside names count as numbers too, so `anode5` and `NET13` can be stepped."""
+    out, pos = [], 0
+    for mt in _NUMBER_PIECE.finditer(line):
+        out += [line[pos:mt.start()], mt.group()]
+        pos = mt.end()
+    return out + [line[pos:]]
+
+
+def _step_number(a, b, c):
+    """c + (b - a), written with as many decimals as the inputs use."""
+    if a == b:
+        return c
+    dec = max(len(s.partition('.')[2]) for s in (a, b, c))
+    v = float(c) + float(b) - float(a)
+    return f'{v:.{dec}f}' if dec else str(int(round(v)))
+
+
+def _step_text(a, b, c):
+    """The text piece x with a : b :: c : x, or None if there is no clear one.
+    Same text maps to itself; a changed part of a (after common prefix and suffix) is
+    replaced in c when c contains it, so `ne_` : `mob_` :: `ne_x` : `mob_x`."""
+    if a == b:
+        return c
+    if a == c:
+        return b
+    p = 0
+    while p < min(len(a), len(b)) and a[p] == b[p]:
+        p += 1
+    s = 0
+    while s < min(len(a), len(b)) - p and a[-1 - s] == b[-1 - s]:
+        s += 1
+    old, new = a[p:len(a) - s], b[p:len(b) - s]
+    return c.replace(old, new, 1) if old and old in c else None
+
+
+def analogy(a, b, c):
+    """The line x with a : b :: c : x, piece by piece (see _pieces), or None when the three
+    lines do not have the same shape. Numbers step by b - a; text changes like a -> b."""
+    pa, pb, pc = _pieces(a), _pieces(b), _pieces(c)
+    if not len(pa) == len(pb) == len(pc):
+        return None
+    out = []
+    for i, (x, y, z) in enumerate(zip(pa, pb, pc)):
+        piece = _step_number(x, y, z) if i % 2 else _step_text(x, y, z)
+        if piece is None:
+            return None
+        out.append(piece)
+    return ''.join(out)
+
+
+def midpoint(a, c):
+    """The line halfway between a and c: same text, numbers averaged, or None if the shapes or
+    texts differ or a number would not stay whole (`anode5`, `anode7` -> `anode6`)."""
+    pa, pc = _pieces(a), _pieces(c)
+    if len(pa) != len(pc) or any(x != z for x, z in zip(pa[::2], pc[::2])):
+        return None
+    out = list(pa)
+    for i in range(1, len(pa), 2):
+        x, z = pa[i], pc[i]
+        if x == z:
+            continue
+        dec = max(len(x.partition('.')[2]), len(z.partition('.')[2]))
+        v = (float(x) + float(z)) / 2
+        if not dec and v != int(v):
+            return None
+        out[i] = f'{v:.{dec}f}' if dec else str(int(v))
+    return ''.join(out)
+
+
+def _line_analogy(a, b, c):
+    """analogy() on the lines as written (keeps column spacing, which the model scores better),
+    else on the lines with whitespace collapsed (spacing need not line up)."""
+    x = analogy(a, b, c)
+    return x if x is not None else analogy(' '.join(a.split()), ' '.join(b.split()), ' '.join(c.split()))
+
+
+def pattern_candidates(lines, m, window=PATTERN_WINDOW, top=PATTERN_TOP):
+    """Lines that continue the pattern of the code around <MISSING LINE> (lines[m]), best first.
+
+    Each visible line k near m proposes lines[k] moved by the change between two other lines
+    i, j with i - j = m - k, by analogy(): lines[j] : lines[i] :: lines[k] : x. In a run like
+    `ELECTRODE number=4 x.min=200`, `number=5 x.min=260`, <MISSING LINE>, the line above
+    stepped like the two above it gives `number=6 x.min=320`; in `PROBE ne_10n`,
+    `PROBE mob_10n`, <MISSING LINE>, `PROBE mob_20n` the line below changed like the two
+    above gives `PROBE ne_20n`. midpoint() of the two neighbours and the neighbours
+    themselves are candidates too. A candidate earns one vote per analogy that makes it,
+    more for nearer lines; the `top` with most votes are returned, as (line, votes).
+    Lines that differ only in spacing count as one candidate."""
+    lo, hi = max(0, m - window), min(len(lines), m + window + 1)
+    near = [k for k in range(lo, hi) if k != m and parses(lines[k])]
+    votes, written = collections.Counter(), {}
+
+    def vote(x, v):
+        if x and parses(x):
+            key = ' '.join(x.split())
+            written.setdefault(key, x)
+            votes[key] += v
+
+    for k in near:
+        d = m - k
+        for j in near:
+            i = j + d
+            if i != j and i != m and i in near:
+                vote(_line_analogy(lines[j], lines[i], lines[k]), 1 / (abs(d) + abs(m - i) + abs(m - j)))
+    if m - 1 in near and m + 1 in near:
+        vote(midpoint(lines[m - 1], lines[m + 1]) or midpoint(' '.join(lines[m - 1].split()),
+                                                              ' '.join(lines[m + 1].split())), 0.5)
+    for k in (m - 1, m + 1):
+        if k in near:
+            vote(lines[k], 0.1)
+    return [(written[key], v) for key, v in votes.most_common(top)]
+
+
+class _BanTokens(LogitsProcessor):
+    """Never pick the given tokens. Used to keep generated answers on one line."""
+
+    def __init__(self, ids):
+        self.ids = torch.tensor(ids)
+
+    def __call__(self, input_ids, scores):
+        scores[:, self.ids.to(scores.device)] = -float('inf')
+        return scores
+
+
+_newline_tokens = None
+
+
+def newline_tokens(tok):
+    """Ids of the tokens whose text contains a line break (computed once)."""
+    global _newline_tokens
+    if _newline_tokens is None:
+        _newline_tokens = [i for i in range(len(tok)) if '\n' in tok.decode([i])]
+    return _newline_tokens
+
+
+def model_lines(tok, model, prompt, beams=BEAMS, samples=SAMPLES, temperature=TEMPERATURE, seed=SEED):
+    """Extra answers from the model for one prompt: the `beams` best lines of a beam search, then
+    `samples` lines sampled at `temperature`. Line breaks are banned, so each answer ends at EOS
+    (as in training). Sampling uses its own seed, so the result does not depend on batching or
+    on anything run before. Returns the distinct non-empty beam lines, then the distinct sampled
+    lines (a line found by both is in both lists, so it counts twice in rerank's consensus)."""
+    ids = torch.tensor([fit_prompt(tok, prompt, CONTEXT - MAX_NEW_TOKENS)], device=model.device)
+    common = dict(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=MAX_NEW_TOKENS,
+                  pad_token_id=tok.eos_token_id,
+                  logits_processor=LogitsProcessorList([_BanTokens(newline_tokens(tok))]))
+    groups = []
+    with torch.no_grad():
+        if beams > 1:
+            groups.append(model.generate(**common, num_beams=beams, num_return_sequences=beams,
+                                         do_sample=False, early_stopping=True))
+        if samples:
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(seed)
+                groups.append(model.generate(**common, do_sample=True, temperature=temperature, top_k=0,
+                                             num_return_sequences=samples))
+    out = []
+    for rows in groups:
+        texts = [tok.decode(row[ids.shape[1]:], skip_special_tokens=True).strip() for row in rows]
+        out += [t for i, t in enumerate(texts) if t and t not in texts[:i]]
+    return out
+
+
+def line_parts(line):
+    """(command, set of parts) of a line as the scorer compares lines (score.py parse_statement
+    and canon_parts, same rules: command, flags, key=value pairs, positional values), or None
+    when the scorer cannot parse it."""
+    if not parses(line):
+        return None
+    toks = _TOKEN.findall(re.sub(r'\s*=\s*', '=', line.strip()))
+    head = toks[0].lower()
+    kv, flags, pos = {}, set(), []
+    if head[0] in _SCORER_ELEMENTS and re.match(r'^[a-z]\w*$', head) and head not in _SCORER_COMMANDS:
+        cmd = head[0]
+        pos.append(head)
+        for t in toks[1:]:
+            if '=' in t:
+                k, v = t.split('=', 1)
+                kv[k.lower()] = _value_key(v)
+            else:
+                pos.append(t.lower())
+    else:
+        cmd = head
+        for t in toks[1:]:
+            if '=' in t and not t.startswith('='):
+                k, v = t.split('=', 1)
+                kv[_SCORER_KEY_ALIAS.get(k.lower(), k.lower())] = _value_key(v)
+            elif head.startswith('.'):
+                pos.append(_value_key(t.lower()))
+            else:
+                flags.add(_SCORER_FLAG_ALIAS.get(t.lower(), t.lower()))
+    parts = {('cmd', cmd)} | {('flag', f) for f in flags} | {('kv', k, v) for k, v in kv.items()}
+    return cmd, frozenset(parts | {('pos', i, p) for i, p in enumerate(pos)})
+
+
+def line_f1(a, b):
+    """The scorer's score for answer a when the gold line is b: 1 for the same parts, else the
+    F1 of their parts, 0 if either does not parse or the commands differ. a, b: line_parts()."""
+    if a is None or b is None or a[0] != b[0]:
+        return 0.0
+    if a[1] == b[1]:
+        return 1.0
+    return 2 * len(a[1] & b[1]) / (len(a[1]) + len(b[1]))
+
+
+def rerank(tok, model, prompt, greedy, sampled, pattern, visible):
+    """Pick the answer to a completion prompt from the greedy line, the model's other lines
+    (`sampled`) and the pattern candidates (`pattern`, (line, votes) pairs).
+
+    Lines the scorer cannot parse are dropped. So are copies of a line already in the code
+    (`visible`), unless every candidate is one: the missing line is a copy in about 5% of
+    questions, while the greedy line is one in about a third, and those score 0.30 against
+    0.47. Each remaining candidate c then scores
+        consensus(c)                     mean scorer F1 (line_f1) of c against the greedy and
+                                         sampled lines, the minimum-Bayes-risk choice
+      + VOTE_WEIGHT * votes(c)           pattern votes, 0 for model lines
+      + GREEDY_WEIGHT * [c is greedy]
+      + LOGPROB_WEIGHT * mean log-prob   per token of c and EOS as the response (response_logprobs)
+    and the best is returned. The weights were tuned on our held-out decks (see PLAN.md)."""
+    votes = dict(pattern)
+    keep, seen = [], set()
+    for c in [greedy] + sampled + [line for line, _ in pattern]:
+        key = ' '.join(c.split())
+        if key not in seen and parses(c):
+            seen.add(key)
+            keep.append(c)
+    fresh = [c for c in keep if ' '.join(c.split()) not in visible]
+    keep = fresh or keep
+    if len(keep) <= 1:
+        return keep[0] if keep else greedy
+    evidence = [line_parts(x) for x in [greedy] + sampled]
+    ids = [tok.encode(c) + [tok.eos_token_id] for c in keep]
+    lp = response_logprobs(tok, model, prompt, ids) if LOGPROB_WEIGHT else [0.0] * len(keep)
+
+    def score(r):
+        c, parts = keep[r], line_parts(keep[r])
+        consensus = sum(line_f1(parts, e) for e in evidence) / len(evidence)
+        return (consensus + VOTE_WEIGHT * votes.get(c, 0.0) + GREEDY_WEIGHT * (c == greedy)
+                + LOGPROB_WEIGHT * lp[r] / len(ids[r]))
+    return keep[max(range(len(keep)), key=score)]
+
+
+def complete_line(tok, model, prompt, greedy):
+    """Answer to a completion prompt: the greedy line, BEAMS + SAMPLES more lines from the model
+    (model_lines) and PATTERN_TOP pattern candidates (pattern_candidates), chosen by rerank().
+    Other prompts (no <MISSING LINE>) keep the greedy line."""
+    found = completion_lines(prompt)
+    if found is None:
+        return greedy
+    lines, m = found
+    pattern = pattern_candidates(lines, m, top=PATTERN_TOP) if PATTERN_TOP else []
+    sampled = model_lines(tok, model, prompt, BEAMS, SAMPLES, TEMPERATURE, SEED) if BEAMS or SAMPLES else []
+    visible = {' '.join(line.split()) for k, line in enumerate(lines) if k != m}
+    return rerank(tok, model, prompt, greedy, sampled, pattern, visible)
+
+
 def answer_prompts(tok, model, prompts, index=None):
     """One answer per prompt: a rule if one matches (rule_answer), else option scoring for
-    multiple choice and greedy decoding for the rest.
+    multiple choice, greedy decoding for the rest, and for completion prompts the greedy line
+    reranked against more candidates (complete_line).
     With an index, completion prompts get retrieved context first.
     The training notebook calls this too, so its scores match the submission."""
     answers = [rule_answer(p) for p in prompts]
@@ -521,6 +845,8 @@ def answer_prompts(tok, model, prompts, index=None):
         idx = order[k:k + BATCH]
         for i, a in zip(idx, _generate(tok, model, [ids[i] for i in idx])):
             answers[i] = a
+    for i in rest:
+        answers[i] = complete_line(tok, model, prompts[i], answers[i])
     return answers
 
 

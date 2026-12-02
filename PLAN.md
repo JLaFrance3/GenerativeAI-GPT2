@@ -68,6 +68,7 @@ Pick a few, test each on held-out decks, and record the result even if it fails.
 - [x] Multiple choice by option scoring in `predict` (see "Multiple-choice option scoring" below)
 - [x] Retrieval (RAG): ship the raw decks in `weights/`, put similar lines in the prompt (see "Retrieval for completion" below: no real gain)
 - [x] Route by question family (template (d)): Python rules answer counting, element kind, simulator and value questions, the model answers the rest (see "Rules before the model" below)
+- [x] Completion: candidate lines from the code's own patterns and from beam search and sampling, reranked by agreement, pattern votes and log-probability, skipping copies of lines already in the code (see "Completion: more candidates and a reranker" below)
 - [ ] Several agents on one model (router, writer, checker)
 - [ ] Model changes: LoRA vs. full fine-tuning, a new output head, decoding that only allows valid code
 
@@ -246,6 +247,57 @@ What it changed, and why. The model scores options by how likely their text is i
 - `train-13000` (raw462) "What is the value of `thickness` in the ETCH of aluminum?" with options 0.8, 0.88, 0, 1.1. Gold B, model C, rule B: `read_value` finds the ETCH line with `material=aluminum` and reads `thickness=0.88`.
 
 Limits: the rules match the phrasings of the question generator. The course page says `reference_questions.json` has exactly the format of the hidden test, and the rules answer 858 of its 861 questions in these five families. A new phrasing goes to the model, so it scores as it did before.
+
+### Completion: more candidates and a reranker
+
+`predict.py` no longer returns the greedy line for completion questions. `complete_line()` collects more candidate lines, drops the ones the scorer cannot parse, and picks one with `rerank()`. Same weights as "Rules before the model", no retraining. `tools/check_complete.py` measures and tunes it.
+
+Candidates per question:
+- **Pattern candidates** (`pattern_candidates`, no model). A missing line often sits in a run of similar lines. Each line near `<MISSING LINE>` is moved by the change between two other lines the same distance apart (`analogy`): numbers step by the difference, and a changed word is swapped (`ne_` to `mob_`). The midpoint of the two neighbours and the neighbours themselves are candidates too. Each analogy gives the line a vote, worth more for nearer lines. The top 6 are kept.
+- **Best-of-N** (`model_lines`): 4 beam-search lines and 4 lines sampled at temperature 0.7 with a fixed seed (352), so answers do not change between runs. Line breaks are banned, so each answer ends at EOS.
+
+`rerank()` drops copies of a line already in the code, unless every candidate is a copy. The greedy line is a copy in a third of held-out questions (scoring 0.30, against 0.47 for the rest), while the gold line is a copy in 5%. Each remaining candidate scores: its mean scorer F1 against the greedy and model lines (consensus, as in minimum-Bayes-risk decoding), plus 1.0 × pattern votes, plus 0.25 for the greedy line, plus 0.1 × mean log-probability per token as the response. The prompt cache is shared across candidates, as in the option scorer. `line_parts()` copies the scorer's parse, and it matched `score.py` on all 15,656 dumped candidates.
+
+Pattern coverage, no model (`check_complete.py coverage`):
+
+| Top k pattern candidates | Train, 7,188: exact | Train: best F1 | Held-out, 750: exact | Held-out: best F1 |
+| --- | --- | --- | --- | --- |
+| 1 | 0.071 | 0.283 | 0.057 | 0.299 |
+| 6 | 0.119 | 0.407 | 0.091 | 0.415 |
+| 20 | 0.130 | 0.420 | 0.103 | 0.426 |
+
+Tuning. The weights were chosen offline (`check_complete.py dump` and `tune`) on the 750 held-out completion questions, with 2-fold cross-validation by deck (0.436, against 0.414 greedy). We checked them on 400 training-split questions (0.383 → 0.394). Reference questions were not used. Choosing by highest log-probability alone made things worse (0.415 held-out, 0.351 train), because the model prefers short lines and copies.
+
+Results, course `evaluate.py`, same weights before and after. Scored with `--gpu` because the shared machine was overloaded; a CPU run of the 500 reference questions gave completion 0.389 against 0.385 on GPU (sampling numerics), all other types identical.
+
+| Test set | n | Before (greedy) | After | 95% bootstrap of the gain |
+| --- | --- | --- | --- | --- |
+| Held-out completion | 750 | 0.414 | **0.434** | +0.008 to +0.032 |
+| Reference, all completion | 998 | 0.348 | **0.379** | +0.019 to +0.043 |
+| Reference default 500: completion | 125 | 0.375 | **0.385** (CPU 0.389) | |
+| Reference default 500: overall | 500 | 0.828 | **0.830** (CPU 0.831) | |
+| Held-out overall | 1,461 | 0.852 | **0.857** | |
+
+Other types are unchanged (held-out: mc 1.000, read value 1.000, write line 0.993). Exact lines on the 998 reference questions rose from 68 to 115; 116 answers got better, 39 got worse. The held-out "before" is optimistic for the model because the shipped weights saw those decks. Both columns use the same weights, so the gain still holds.
+
+Ablation, held-out completion (750), course `evaluate.py`:
+
+| Candidates | Score | Run time (GPU, shared) |
+| --- | --- | --- |
+| Greedy only (before) | 0.414 | |
+| Greedy + pattern candidates | 0.421 | 182 s |
+| Greedy + best-of-N | 0.434 | 1,107 s |
+| **Both (shipped)** | **0.434** | in the 571 s full run |
+
+Best-of-N gives most of the gain. Pattern candidates add little on top in the real run (they change 121 answers: 30 better, 28 worse). In the offline replay they added +0.008. They are cheap (under 0.1 s a question) and win on numbered runs, so they stay in.
+
+Cost: CPU, 4 threads, 500 reference questions: 494 s (limit 30 min), peak memory 2.5 GB (limit 4 GB), load average about 5 on 20 cores. Before: about 290 s on a busier machine. Each completion question costs about 1 s more on CPU at low load (beams 0.5 s, sampling 0.3 s, rerank 0.05 s), and up to 10 s each when the machine is overloaded.
+
+Examples (held-out, real runs):
+- Better, `train-00798` (raw038): IMPLANT lines at energy 400, `<MISSING LINE>`, 200, 70. Greedy copied the `if cond = ($type = "PMOS")` line above (0). The pattern candidate `IMPLANT phosphorus energy = 300 ...` is exact (1.0).
+- Better, `train-02273` (raw087): `SOLVE vgate=8`, `<MISSING LINE>`, `SOLVE vgate=10`, `SAVE outfile = $'name'_vg10_trap.str`. Greedy repeated `SOLVE vgate=10` (0). An analogy gives `SAVE outfile = $'name'_vg8_trap.str`, which is exact.
+- Worse, `train-08170` (raw284): MATERIAL lines for contact1, conductor2, conductor3, `<MISSING>`, conductor5. Greedy guessed `barrier4` (right). The pattern picks `conductor4` (0.33), because the run looks regular.
+- Worse, `train-10949` (raw385): greedy `Prf RFIN_P RFIN_M` was right. A sampled line that agreed with the others won (0.29).
 
 ### 7. Presentation and report (20 pts)
 
