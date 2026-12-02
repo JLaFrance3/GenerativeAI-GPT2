@@ -328,6 +328,19 @@ A write-line regression: "Write the Victory Process IMPLANT statement with speci
 
 Next: train on every deck with `--extra data/extra_questions_all.json` (no `--heldout`) for the submission, and try 4 epochs and a few hundred new `gen` questions.
 
+### Final model
+
+The submission uses the extra-data 3-epoch checkpoint from "More training questions from raw_decks.json": `python tools/train.py --heldout --epochs 3 --save-each-epoch --extra data/extra_questions.json` (lr 5e-5, effective batch 8, micro-batch 2, seed 123), taken after epoch 3, with main's `predict.py` and its rule router. We dropped the planned all-decks retrain because it was too slow, so this model never trained on the 41 held-out decks.
+
+Course `evaluate.py`, 500 reference questions:
+
+| Run | Overall | mc | read value | write line | completion | Time | Peak memory |
+|---|---|---|---|---|---|---|---|
+| GPU | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 34 s | 1.4 GB |
+| CPU, 4 threads | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 73 s | 2.0 GB |
+
+The CPU run finished well inside both limits (30 min, 4 GB), with the machine lightly loaded (load average 5 to 13).
+
 ### 7. Presentation and report (20 pts)
 
 - [ ] 10-minute talk for Thu, Dec 3
