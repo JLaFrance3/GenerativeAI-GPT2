@@ -384,27 +384,36 @@ Examples (held-out, real runs):
 
 The submission uses the extra-data 3-epoch checkpoint from "More training questions from raw_decks.json": `python tools/train.py --heldout --epochs 3 --save-each-epoch --extra data/extra_questions.json` (lr 5e-5, effective batch 8, micro-batch 2, seed 123), taken after epoch 3, with main's `predict.py` and its rule router. We dropped the planned all-decks retrain because it was too slow, so this model never trained on the 41 held-out decks.
 
-Course `evaluate.py`, 500 reference questions, before and with the completion reranker. Same weights in every row.
+Shipped config: rule router, option scoring for multiple choice, greedy decoding for everything else. The completion reranker is off (`USE_COMPLETION_RERANK = False` in `predict.py`). Its code stays in, for the results in "Completion: more candidates and a reranker".
+
+Course `evaluate.py`, 500 reference questions. Same weights in every row.
 
 | Run | `predict.py` | Overall | mc | read value | write line | completion | Time | Peak memory |
 |---|---|---|---|---|---|---|---|---|
-| GPU | before reranker | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 34 s | 1.4 GB |
-| CPU, 4 threads | before reranker | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 73 s | 2.0 GB |
-| GPU | **with reranker (shipped)** | 0.850 | 0.992 | 1.000 | 0.928 | 0.480 | 53 s | 1.7 GB |
-| CPU, 4 threads | **with reranker (shipped)** | **0.851** | 0.992 | 1.000 | 0.928 | 0.482 | 442 s | 2.3 GB |
+| GPU, from `my_submission.zip` | **reranker off (shipped)** | **0.852** | 0.992 | 1.000 | 0.928 | 0.489 | 11 s | 1.5 GB |
+| CPU, 4 threads, from `my_submission.zip` | **reranker off (shipped)** | **0.852** | 0.992 | 1.000 | 0.928 | 0.489 | 63 s | 2.0 GB |
+| GPU | reranker on | 0.850 | 0.992 | 1.000 | 0.928 | 0.480 | 53 s | 1.7 GB |
+| CPU, 4 threads | reranker on | 0.851 | 0.992 | 1.000 | 0.928 | 0.482 | 442 s | 2.3 GB |
 
 All 998 reference completion questions, GPU:
 
 | `predict.py` | Completion | Exact lines |
 |---|---|---|
-| Greedy (before reranker) | 0.441 | 151 |
-| With reranker | **0.451** | 176 |
+| Reranker off (shipped) | 0.441 | 151 |
+| Reranker on | 0.451 | 176 |
 
-With these weights the reranker barely helps. On the 998 questions it gains +0.010 (95% paired bootstrap −0.000 to +0.021, 5,000 resamples; 79 answers better, 51 worse). With the older weights it gained +0.031 (+0.019 to +0.043). On the 125 completion questions in the default 500 it is slightly worse: 0.489 → 0.480 on GPU (10 better, 8 worse), so overall drops from 0.852 to 0.850. Those 125 questions are part of the 998, and a change of 0.01 on 125 questions is noise. We did not retune the reranker on the reference set. [Guess] The extra-data model's greedy line is already right more often, so the reranker has less to fix.
+With these weights the reranker barely helps. On the 998 questions it gains +0.010 (95% paired bootstrap −0.000 to +0.021, 5,000 resamples; 79 answers better, 51 worse). With the older weights it gained +0.031 (+0.019 to +0.043). On the 125 completion questions in the default 500 it is slightly worse: 0.489 → 0.480 (10 better, 8 worse). We did not retune it on the reference set. [Guess] The extra-data model's greedy line is already right more often, so the reranker has less to fix.
 
-Cost: the reranker makes the CPU run six times slower (73 s → 442 s), still well inside the 30-minute limit, and peak memory rises to 2.3 GB (limit 4 GB). The load average was 2.6 at the start of the CPU run and 5.1 at the end, on 20 cores, including the run itself.
+Why it is off: grader run time. The grader's CPU is much slower than Spark's:
 
-The upload is `my_submission.zip` (463 MB, limit 1 GB): `predict.py` and `weights/` at the top of the zip, as in the course's "Submission format". It is not committed (`*.zip` is gitignored). `tools/run_evaluate.py my_submission.zip --gpu` loads the zip itself and scores 0.850, the same as the folder.
+| Plain GPT-2 | Time | Per 500 questions |
+|---|---|---|
+| Grader (course page, i5-9500T, shared) | 874 s for 500 | 874 s |
+| Spark, CPU, 4 threads (`eval_history.csv`, `runs/plain`) | 173 s for 1,461 | 59 s |
+
+Ratio 874 / 59 ≈ 15. Estimated grader time for our submission: reranker off, 63 s × 15 ≈ 16 min; reranker on, 442 s × 15 ≈ 110 min, far over the 30-minute limit and the 32-minute hard stop, which would leave us with no valid score. The estimate is rough: the plain runs used different questions, plain GPT-2 writes long answers, and Spark's load varied (load average 1.9 to 4.4 on 20 cores during the shipped CPU run).
+
+The upload is `my_submission.zip` (463 MB, limit 1 GB): `predict.py` and `weights/` at the top of the zip, as in the course's "Submission format". It is not committed (`*.zip` is gitignored). Both shipped rows above were scored from the zip itself.
 
 ### 7. Presentation and report (20 pts)
 
