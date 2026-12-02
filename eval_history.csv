@@ -48,3 +48,4 @@ date,submission,questions,n,overall,mc,extract,gen,complete,runtime_s,est_500_mi
 2026-12-02 08:57,my_submission.zip,reference_questions.json,500,0.8524,0.992,1.0,0.9281,0.4895,11,0.2,124.4,75cc9874,8365fb38,gpu
 2026-12-02 09:11,my_submission.zip,reference_questions.json,500,0.8704,0.992,1.0,1.0,0.4895,56,0.9,124.4,e63131e6,8365fb38,cpu
 2026-12-02 09:12,my_submission.zip,reference_questions.json,500,0.8704,0.992,1.0,1.0,0.4895,55,0.9,124.4,03a011cb,8365fb38,cpu
+2026-12-02 11:25,leaderboard #17 (Team 4),hidden_test,500,0.8671,1.0,1.0,0.9968,0.4717,293,4.9,124.4,03a011cb,8365fb38,grader
