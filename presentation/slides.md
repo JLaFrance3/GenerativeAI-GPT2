@@ -111,8 +111,8 @@ We score each option's text and pick the highest. Reference MC went from 0.256 t
 | --- | --- |
 | Epochs 1 / 2 / 3 (held-out) | 0.518 / 0.559 / 0.594 |
 | Context at test time only vs trained | 0.320 vs 0.349 (completion) |
-| Extra synthetic training data | <span class="todo">TODO: numbers from data slice</span> |
-| Completion reranking | <span class="todo">TODO: numbers from reranking slice</span> |
+| Extra synthetic training data (13,969 questions) | Completion 0.363 → 0.441 (998 ref. q.), 0.388 → 0.458 (held-out) |
+| Completion reranking | First model 0.348 → 0.379; final model 0.441 → 0.451 (998 ref. q.) |
 
 ---
 
@@ -121,12 +121,12 @@ We score each option's text and pick the highest. Reference MC went from 0.256 t
 | | Overall | MC | Read value | Write line | Completion |
 | --- | --- | --- | --- | --- | --- |
 | Plain GPT-2 (reference) | 0.025 | 0.000 | 0.000 | 0.000 | 0.099 |
-| Shipped now (reference) | 0.828 | 0.992 | 1.000 | 0.943 | 0.375 |
-| Shipped now (held-out) | 0.852 | 1.000 | 1.000 | 0.993 | 0.414 |
-| Final model | <span class="todo">TODO</span> | | | | |
+| Rules, first model (reference) | 0.828 | 0.992 | 1.000 | 0.943 | 0.375 |
+| Rules, first model (held-out) | 0.852 | 1.000 | 1.000 | 0.993 | 0.414 |
+| Final model (reference) | **0.851** | 0.992 | 1.000 | 0.928 | 0.482 |
 | Hidden leaderboard | <span class="todo">TODO</span> | | | | |
 
-The run takes about 5 min for 500 questions on CPU (limit 30) and peaks at 2.0 GB of memory (limit 4). The model has 124.4M parameters.
+The final model takes about 7 min for 500 questions on CPU (limit 30) and peaks at 2.3 GB of memory (limit 4). The model has 124.4M parameters.
 
 ---
 
@@ -136,7 +136,7 @@ The run takes about 5 min for 500 questions on CPU (limit 30) and peaks at 2.0 G
 - Option scoring alone got about 0.3 on element kind and simulator questions. It prefers text that is likely in general.
 - Retrieval for completion gave no gain. The search rarely finds the missing line.
 - Adding retrieved context without training on it made completion worse (0.320 versus 0.347).
-- Completion is still the weakest type (0.41). <span class="todo">TODO: update after reranking slice</span>
+- Completion is still the weakest type (0.48). Reranking gained +0.031 with the first model but only +0.010 with the final one, which is within noise.
 
 ---
 

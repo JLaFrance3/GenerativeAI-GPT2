@@ -384,16 +384,27 @@ Examples (held-out, real runs):
 
 The submission uses the extra-data 3-epoch checkpoint from "More training questions from raw_decks.json": `python tools/train.py --heldout --epochs 3 --save-each-epoch --extra data/extra_questions.json` (lr 5e-5, effective batch 8, micro-batch 2, seed 123), taken after epoch 3, with main's `predict.py` and its rule router. We dropped the planned all-decks retrain because it was too slow, so this model never trained on the 41 held-out decks.
 
-Course `evaluate.py`, 500 reference questions:
+Course `evaluate.py`, 500 reference questions, before and with the completion reranker. Same weights in every row.
 
-| Run | Overall | mc | read value | write line | completion | Time | Peak memory |
-|---|---|---|---|---|---|---|---|
-| GPU | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 34 s | 1.4 GB |
-| CPU, 4 threads | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 73 s | 2.0 GB |
+| Run | `predict.py` | Overall | mc | read value | write line | completion | Time | Peak memory |
+|---|---|---|---|---|---|---|---|---|
+| GPU | before reranker | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 34 s | 1.4 GB |
+| CPU, 4 threads | before reranker | 0.852 | 0.992 | 1.000 | 0.928 | 0.489 | 73 s | 2.0 GB |
+| GPU | **with reranker (shipped)** | 0.850 | 0.992 | 1.000 | 0.928 | 0.480 | 53 s | 1.7 GB |
+| CPU, 4 threads | **with reranker (shipped)** | **0.851** | 0.992 | 1.000 | 0.928 | 0.482 | 442 s | 2.3 GB |
 
-The CPU run finished well inside both limits (30 min, 4 GB), with the machine lightly loaded (load average 5 to 13).
+All 998 reference completion questions, GPU:
 
-These scores use `predict.py` from before the completion reranker above. The reranker with these weights has not been scored yet.
+| `predict.py` | Completion | Exact lines |
+|---|---|---|
+| Greedy (before reranker) | 0.441 | 151 |
+| With reranker | **0.451** | 176 |
+
+With these weights the reranker barely helps. On the 998 questions it gains +0.010 (95% paired bootstrap −0.000 to +0.021, 5,000 resamples; 79 answers better, 51 worse). With the older weights it gained +0.031 (+0.019 to +0.043). On the 125 completion questions in the default 500 it is slightly worse: 0.489 → 0.480 on GPU (10 better, 8 worse), so overall drops from 0.852 to 0.850. Those 125 questions are part of the 998, and a change of 0.01 on 125 questions is noise. We did not retune the reranker on the reference set. [Guess] The extra-data model's greedy line is already right more often, so the reranker has less to fix.
+
+Cost: the reranker makes the CPU run six times slower (73 s → 442 s), still well inside the 30-minute limit, and peak memory rises to 2.3 GB (limit 4 GB). The load average was 2.6 at the start of the CPU run and 5.1 at the end, on 20 cores, including the run itself.
+
+The upload is `my_submission.zip` (463 MB, limit 1 GB): `predict.py` and `weights/` at the top of the zip, as in the course's "Submission format". It is not committed (`*.zip` is gitignored). `tools/run_evaluate.py my_submission.zip --gpu` loads the zip itself and scores 0.850, the same as the folder.
 
 ### 7. Presentation and report (20 pts)
 
