@@ -19,10 +19,11 @@ Based on the course submission_template/predict.py, with these changes:
      a clear answer: counting (count_statements), element kind (element_kind), which
      simulator (tool_option) and reading a value (read_value, value_option). Anything a rule
      does not match goes to the model as before.
-  6. Completion questions get more candidate lines and a reranker (complete_line): lines that
-     continue the pattern of the code around <MISSING LINE> (pattern_candidates), beam and
-     sampled lines from the model (model_lines), and rerank() picks one by agreement with the
-     model's lines, pattern votes and log-probability, skipping lines already in the code.
+  6. Completion questions can get more candidate lines and a reranker (complete_line): lines
+     that continue the pattern of the code around <MISSING LINE> (pattern_candidates), beam
+     and sampled lines from the model (model_lines), and rerank() picks one by agreement with
+     the model's lines, pattern votes and log-probability, skipping lines already in the code.
+     Off in the submission (USE_COMPLETION_RERANK): too slow for the grader.
 
 Runs on CPU with no internet. Everything it loads is in weights/.
 """
@@ -530,6 +531,12 @@ def rule_answer(prompt):
 # and a reranker that picks one of them (complete_line).
 # ---------------------------------------------------------------------------
 
+# Off for the submission. With the final weights the reranker gained only +0.010 on the 998
+# reference completion questions (95% interval -0.000 to +0.021) and lost 0.009 on the default
+# 500, but made the CPU run 6x slower (73 s -> 442 s on Spark). The grader's CPU is about 15x
+# slower than Spark (plain GPT-2: 874 s there against 59 s per 500 here), so 442 s would be
+# about 110 min, over the 30-minute limit. Without it, 63-73 s here is about 16-18 min there.
+USE_COMPLETION_RERANK = False
 PATTERN_WINDOW = 8      # analogies use lines at most this far from <MISSING LINE>
 PATTERN_TOP = 6         # pattern candidates kept per question, by votes (0 turns them off)
 BEAMS = 4               # beam-search lines per completion question (0 turns beams off)
@@ -834,8 +841,8 @@ def complete_line(tok, model, prompt, greedy):
 
 def answer_prompts(tok, model, prompts, index=None):
     """One answer per prompt: a rule if one matches (rule_answer), else option scoring for
-    multiple choice, greedy decoding for the rest, and for completion prompts the greedy line
-    reranked against more candidates (complete_line).
+    multiple choice, greedy decoding for the rest, and with USE_COMPLETION_RERANK the greedy
+    completion line reranked against more candidates (complete_line).
     With an index, completion prompts get retrieved context first.
     The training notebook calls this too, so its scores match the submission."""
     answers = [rule_answer(p) for p in prompts]
@@ -856,8 +863,9 @@ def answer_prompts(tok, model, prompts, index=None):
         idx = order[k:k + BATCH]
         for i, a in zip(idx, _generate(tok, model, [ids[i] for i in idx])):
             answers[i] = a
-    for i in rest:
-        answers[i] = complete_line(tok, model, prompts[i], answers[i])
+    if USE_COMPLETION_RERANK:
+        for i in rest:
+            answers[i] = complete_line(tok, model, prompts[i], answers[i])
     return answers
 
 
