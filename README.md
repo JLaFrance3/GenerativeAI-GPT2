@@ -18,6 +18,10 @@ pip install jupyter
 
 The course files (`train_questions.json`, `reference_questions.json`, `raw_decks.json`, `score.py`, `evaluate.py`) come from the course zip and are not committed. Put them in `data/`, or keep the unzipped `final_project_data/` folder next to this repo.
 
+The course's final project page, with the data zip, is https://rongyulin3.com/qu_genai/fall2026/final_project.html.
+
+Training speed on Spark's GPU (GB10): one epoch of the baseline training takes about 10.5 minutes at micro-batch 2 (the `tools/train.py` default). Micro-batch 8 is slower because of padding.
+
 ## What's here
 
 | Path | What it is |
@@ -39,6 +43,8 @@ The course files (`train_questions.json`, `reference_questions.json`, `raw_decks
 python tools/run_evaluate.py submission --n 100   # quick: 25 per type, CPU like the grader
 python tools/run_evaluate.py submission           # 500 questions, like the hidden test
 ```
+
+The grader's CPU is about 15 times slower than Spark's (PLAN.md, "Why it is off"). On Spark, a CPU run of the 500 questions must take at most about 100 s to finish within the grader's 30 minutes.
 
 ## Team
 
